@@ -4,6 +4,7 @@ import com.dzikoysk.sqiffy.SqiffyDatabase
 import com.dzikoysk.sqiffy.changelog.Changelog
 import com.dzikoysk.sqiffy.changelog.Enums
 import com.dzikoysk.sqiffy.changelog.Version
+import com.dzikoysk.sqiffy.dialect.Dialect
 import com.dzikoysk.sqiffy.dsl.Column
 import com.dzikoysk.sqiffy.dsl.Table
 import com.dzikoysk.sqiffy.dsl.Values
@@ -12,6 +13,7 @@ import com.dzikoysk.sqiffy.dsl.generator.ParameterAllocator
 import com.dzikoysk.sqiffy.dsl.generator.SqlQueryGenerator.GeneratorResult
 import com.dzikoysk.sqiffy.dsl.generator.bindArguments
 import com.dzikoysk.sqiffy.dsl.generator.toQueryColumn
+import org.jdbi.v3.core.Handle
 import org.slf4j.event.Level
 
 private const val VERSION_KEY = "version"
@@ -39,6 +41,9 @@ class SqiffyMigrator(
 ) : Migrator<List<Version>> {
 
     override fun runMigrations(database: SqiffyDatabase<*>): List<Version> {
+        require((changeLog.sqlitePlan != null) == (database.getDialect() == Dialect.SQLITE)) {
+            "Generate the changelog for the target database dialect"
+        }
         val tableName = metadataTable.getName()
 
         database.getJdbi().useHandle<Exception> { handle ->
@@ -51,7 +56,7 @@ class SqiffyMigrator(
             )
         }
 
-        return database.getJdbi().inTransaction<List<Version>, Exception> { transaction ->
+        fun migrate(transaction: Handle): List<Version> {
             val currentVersion = let {
                 val (whereQuery, whereArguments) = database.sqlQueryGenerator.createExpression(
                     allocator = ParameterAllocator(),
@@ -75,6 +80,10 @@ class SqiffyMigrator(
 
             val allChanges = changeLog.getAllChanges()
 
+            var previous = currentVersion?.let { version ->
+                if (changeLog.sqliteSchemas.isEmpty()) return@let null
+                changeLog.sqliteSchemas.getValue(version).also { transaction.verifySchema(it) }
+            }
             val changesToApply = currentVersion
                 ?.let { allChanges }
                 ?.dropWhile { (version, _) -> version != currentVersion } // drop old versions
@@ -83,7 +92,7 @@ class SqiffyMigrator(
 
             if (changesToApply.isEmpty()) {
                 database.logger.log(Level.INFO, "Database scheme is up to date")
-                return@inTransaction emptyList()
+                return emptyList()
             }
 
             database.logger.log(Level.INFO, "Changes to apply: ${changesToApply.joinToString(", ")}")
@@ -94,24 +103,27 @@ class SqiffyMigrator(
 
             database.logger.log(Level.INFO, "Latest version of database scheme: $latestVersion")
 
-            if (currentVersion == latestVersion) {
-                database.logger.log(Level.INFO, "Database scheme is up to date")
-                return@inTransaction emptyList()
-            }
-
             changesToApply.forEach { (version, changes) ->
                 database.logger.log(Level.INFO, "Applying changes for version $version")
 
                 val callback = versionCallbacks.versionCallbacks[version]
                 callback?.before?.invoke()
 
-                changes.forEach {
-                    database.logger.log(Level.DEBUG, it.query)
-                    transaction.execute(it.query)
+                val schema = changeLog.sqliteSchemas[version]
+                if (schema != null) {
+                    transaction.applySqliteChanges(changes, previous.orEmpty(), schema)
+                    previous = schema
+                } else {
+                    changes.forEach {
+                        database.logger.log(Level.DEBUG, it.query)
+                        transaction.execute(it.query)
+                    }
                 }
 
                 callback?.after?.invoke()
             }
+
+            previous?.let { transaction.verifySchema(it) }
 
             val allocator = ParameterAllocator()
             val values = Values()
@@ -156,7 +168,12 @@ class SqiffyMigrator(
                 .bindArguments(arguments, values)
                 .execute()
 
-            changesToApply.map { it.version }
+            return changesToApply.map { it.version }
+        }
+
+        return when (database.getDialect()) {
+            Dialect.SQLITE -> database.getJdbi().withHandle<List<Version>, Exception> { it.sqliteMigration(::migrate) }
+            else -> database.getJdbi().inTransaction<List<Version>, Exception> { migrate(it) }
         }
     }
 

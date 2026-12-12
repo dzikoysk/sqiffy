@@ -4,6 +4,7 @@ import com.dzikoysk.sqiffy.SqiffyDatabase
 import com.dzikoysk.sqiffy.SqiffyDatabaseConfig
 import com.dzikoysk.sqiffy.SqiffyLogger
 import com.dzikoysk.sqiffy.StdoutSqiffyLogger
+import com.dzikoysk.sqiffy.changelog.Changelog
 import com.dzikoysk.sqiffy.changelog.ChangelogBuilder
 import com.dzikoysk.sqiffy.changelog.generator.dialects.MySqlSchemeGenerator
 import com.dzikoysk.sqiffy.changelog.generator.dialects.SqliteSchemeGenerator
@@ -19,10 +20,13 @@ import com.dzikoysk.sqiffy.shared.LocalDateColumnMapper
 import com.dzikoysk.sqiffy.shared.LocalDateTimeArgumentFactory
 import com.dzikoysk.sqiffy.shared.LocalDateTimeColumnMapper
 import com.dzikoysk.sqiffy.shared.UUIDArgumentFactory
+import com.zaxxer.hikari.HikariDataSource
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
-import com.zaxxer.hikari.HikariDataSource
+import kotlin.reflect.KClass
+import kotlin.reflect.KProperty
+import org.jdbi.v3.core.ConnectionFactory
 import org.jdbi.v3.core.Jdbi
 import org.jdbi.v3.core.kotlin.KotlinPlugin
 import org.jdbi.v3.core.statement.SqlStatements
@@ -38,6 +42,9 @@ enum class Dialect {
 }
 
 class MySqlDatabase(state: SqiffyDatabaseConfig) : SqiffyDatabase<MySqlDatabase>(state) {
+    fun generateChangeLog(tables: List<KClass<*>>, functions: List<KProperty<*>>): Changelog =
+        changelogBuilder.generateChangeLogAtRuntime(tables = tables, functions = functions)
+
     companion object {
         fun createMySQLDatabase(
             logger: SqiffyLogger = StdoutSqiffyLogger(),
@@ -69,7 +76,16 @@ class SqliteDatabase(state: SqiffyDatabaseConfig) : SqiffyDatabase<SqliteDatabas
                 state = SqiffyDatabaseConfig(
                     logger = logger,
                     dataSource = dataSource,
-                    localJdbi = createGenericJdbi(dataSource).also {
+                    localJdbi = Jdbi.create(ConnectionFactory {
+                        val connection = dataSource.connection
+                        try {
+                            connection.configureSqlite()
+                            connection
+                        } catch (failure: Throwable) {
+                            connection.close()
+                            throw failure
+                        }
+                    }).installGenericPlugins().also {
                         it.registerArgument(UUIDArgumentFactory())
                         it.registerArgument(LocalDateArgumentFactory())
                         it.registerArgument(LocalDateTimeArgumentFactory())
@@ -89,8 +105,10 @@ class SqliteDatabase(state: SqiffyDatabaseConfig) : SqiffyDatabase<SqliteDatabas
 }
 
 fun createGenericJdbi(dataSource: HikariDataSource): Jdbi =
-    Jdbi.create(dataSource)
-        .installPlugin(SqlObjectPlugin())
+    Jdbi.create(dataSource).installGenericPlugins()
+
+private fun Jdbi.installGenericPlugins(): Jdbi =
+    installPlugin(SqlObjectPlugin())
         .installPlugin(Jackson2Plugin())
         .installPlugin(KotlinPlugin())
         .installPlugin(KotlinSqlObjectPlugin())

@@ -18,6 +18,9 @@ fun createHikariDataSource(
             this.jdbcUrl = url
             this.driverClassName = driver
             this.maximumPoolSize = threadPool
+            if (url.startsWith("jdbc:sqlite:", ignoreCase = true)) {
+                connectionInitSql = "PRAGMA foreign_keys=ON"
+            }
             username?.also { this.username = it }
             password?.also { this.password = it }
         }

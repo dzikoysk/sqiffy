@@ -15,6 +15,7 @@ import java.sql.Types
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.format.DateTimeFormatterBuilder
 import java.util.UUID
 import org.jdbi.v3.core.argument.Argument as JdbiArgument
 
@@ -66,8 +67,11 @@ class LocalDateTimeArgumentFactory : AbstractArgumentFactory<LocalDateTime>(Type
     override fun build(value: LocalDateTime, config: ConfigRegistry?): JdbiArgument = TextArgument(value.toString())
 }
 
+internal val sqliteInstantFormat = DateTimeFormatterBuilder().appendInstant(9).toFormatter()
+
 class InstantArgumentFactory : AbstractArgumentFactory<Instant>(Types.VARCHAR) {
-    override fun build(value: Instant, config: ConfigRegistry?): JdbiArgument = TextArgument(value.toString())
+    override fun build(value: Instant, config: ConfigRegistry?): JdbiArgument =
+        TextArgument(sqliteInstantFormat.format(value))
 }
 
 object LocalDateColumnMapper : ColumnMapper<LocalDate> {

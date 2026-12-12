@@ -5,7 +5,10 @@ import com.dzikoysk.sqiffy.changelog.builders.ChangelogEnumBuilder
 import com.dzikoysk.sqiffy.changelog.builders.ChangelogIndicesBuilder
 import com.dzikoysk.sqiffy.changelog.builders.ChangelogPropertiesBuilder
 import com.dzikoysk.sqiffy.changelog.builders.VersionedFunctionBuilder
+import com.dzikoysk.sqiffy.changelog.generator.SqlAlterTableGenerator
+import com.dzikoysk.sqiffy.changelog.generator.SqlFunctionGenerator
 import com.dzikoysk.sqiffy.changelog.generator.SqlSchemeGenerator
+import com.dzikoysk.sqiffy.changelog.generator.dialects.SqliteSchemeGenerator
 import com.dzikoysk.sqiffy.definition.DataType
 import com.dzikoysk.sqiffy.definition.Definition
 import com.dzikoysk.sqiffy.definition.DefinitionVersionData
@@ -18,6 +21,7 @@ import com.dzikoysk.sqiffy.definition.RuntimeTypeFactory
 import com.dzikoysk.sqiffy.definition.TypeFactory
 import com.dzikoysk.sqiffy.definition.toData
 import com.dzikoysk.sqiffy.definition.toFunctionData
+import com.dzikoysk.sqiffy.definition.toPropertyData
 import java.util.ArrayDeque
 import kotlin.reflect.KClass
 import kotlin.reflect.KProperty
@@ -50,10 +54,14 @@ class ChangelogBuilder(
                 .takeIf { it.isNotEmpty() }
                 ?.let { changes.add(Change(description = description, query = query)) }
 
-        fun registerChange(supplier: SqlSchemeGenerator.() -> Pair<String, String>) =
+        fun registerChange(supplier: SqlAlterTableGenerator.() -> Pair<String, String>) {
+            // SQLite renders the entire version once all constraints and indices have been resolved.
+            if (sqlSchemeGenerator === SqliteSchemeGenerator) return
+            require(sqlSchemeGenerator is SqlAlterTableGenerator) { "Missing ALTER TABLE support for $sqlSchemeGenerator" }
             supplier.invoke(sqlSchemeGenerator).let {
                 registerChange(description = it.first, query = it.second)
             }
+        }
 
         fun checkIfConstraintOrIndexNameAlreadyUsed(name: String) =
             currentScheme
@@ -68,7 +76,10 @@ class ChangelogBuilder(
                 }
     }
 
-    fun generateChangeLogAtRuntime(functions: Collection<KProperty<*>> = emptyList(), tables: Collection<KClass<*>>): Changelog =
+    fun generateChangeLogAtRuntime(tables: Collection<KClass<*>>): Changelog =
+        generateChangeLogAtRuntime(emptyList(), tables)
+
+    internal fun generateChangeLogAtRuntime(functions: Collection<KProperty<*>>, tables: Collection<KClass<*>>): Changelog =
         generateChangeLog(
             functions = functions
                 .toSet()
@@ -103,9 +114,17 @@ class ChangelogBuilder(
             )
         }
 
+        val sqlite = sqlSchemeGenerator === SqliteSchemeGenerator
+        val schemas = linkedMapOf<Version, SqliteSchema>()
+        val enumVersions = if (sqlite) tables.flatMap { table ->
+            table.definition.versions.flatMap { it.properties }.filter { it.type == DataType.ENUM }
+                .flatMap { it.toPropertyData(typeFactory, namingStrategy).enumDefinition!!.versions }.map { it.version }
+        } else emptyList()
+
         val allVersions = tables.asSequence()
             .flatMap { it.definition.versions.asSequence() }
             .map { it.version }
+            .plus(enumVersions)
             .distinct()
             .sorted()
 
@@ -165,14 +184,21 @@ class ChangelogBuilder(
 
             constraints.forEach { it.run() }
             indices.forEach { it.run() }
-            contexts.forEach { changes.addAll(it.changes) }
+            if (sqlite) {
+                val snapshot = sqliteSchema(currentScheme, version)
+                val versions = contexts.associate { it.state.source to it.changeToApply }
+                changes.addAll(snapshot.changesFrom(schemas.values.lastOrNull().orEmpty(), versions))
+                schemas[version] = snapshot
+            } else {
+                contexts.forEach { changes.addAll(it.changes) }
+            }
         }
 
         val (latestEnumState, enumChangelog) = changelogEnumBuilder.generateChangelog(
             propertiesState = propertiesState
         )
 
-        val (latestFunctionState, functionChangelog) = VersionedFunctionBuilder(sqlSchemeGenerator).generateFunctionChangelog(
+        val (latestFunctionState, functionChangelog) = VersionedFunctionBuilder(sqlSchemeGenerator as? SqlFunctionGenerator).generateFunctionChangelog(
             definitions = functions
         )
 
@@ -200,7 +226,8 @@ class ChangelogBuilder(
                         version = version,
                         changes = changes
                     )
-                }
+                },
+            sqlitePlan = if (sqlite) SqliteMigrationPlan(schemas) else null
         )
     }
 

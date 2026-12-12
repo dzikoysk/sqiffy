@@ -17,7 +17,6 @@ import com.dzikoysk.sqiffy.transaction.TransactionManager
 import com.zaxxer.hikari.HikariDataSource
 import java.io.Closeable
 import kotlin.reflect.KClass
-import kotlin.reflect.KProperty
 import org.jdbi.v3.core.Jdbi
 
 data class SqiffyDatabaseConfig(
@@ -39,15 +38,15 @@ abstract class SqiffyDatabase<DATABASE : SqiffyDatabase<DATABASE>>(state: Sqiffy
     internal val sqlSchemeGenerator: SqlSchemeGenerator = state.sqlSchemeGenerator
     internal val sqlQueryGenerator: SqlQueryGenerator = state.sqlQueryGenerator
     internal val localJdbi: Jdbi = state.localJdbi
-    private val changelogBuilder: ChangelogBuilder = state.changelogBuilder
+    internal val changelogBuilder: ChangelogBuilder = state.changelogBuilder
     private val handleAccessor = state.handleAccessor
 
     override fun close() {
         dataSource.close()
     }
 
-    fun generateChangeLog(tables: List<KClass<*>>, functions: List<KProperty<*>> = emptyList()): Changelog =
-        changelogBuilder.generateChangeLogAtRuntime(tables = tables, functions = functions)
+    fun generateChangeLog(tables: List<KClass<*>>): Changelog =
+        changelogBuilder.generateChangeLogAtRuntime(tables = tables)
 
     fun <RESULT> runMigrations(migrator: Migrator<RESULT>): RESULT =
         migrator.runMigrations(this)

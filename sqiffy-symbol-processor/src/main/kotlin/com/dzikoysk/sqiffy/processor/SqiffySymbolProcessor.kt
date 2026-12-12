@@ -4,6 +4,7 @@ import com.dzikoysk.sqiffy.changelog.Changelog
 import com.dzikoysk.sqiffy.changelog.ChangelogBuilder
 import com.dzikoysk.sqiffy.changelog.EnumState
 import com.dzikoysk.sqiffy.changelog.builders.ChangelogEnumBuilder
+import com.dzikoysk.sqiffy.changelog.generator.SqlFunctionGenerator
 import com.dzikoysk.sqiffy.changelog.generator.dialects.getSchemeGenerator
 import com.dzikoysk.sqiffy.definition.ChangelogDefinition
 import com.dzikoysk.sqiffy.definition.ChangelogProvider.LIQUIBASE
@@ -181,8 +182,11 @@ internal class SqiffySymbolProcessor(private val context: KspContext) : SymbolPr
             typeFactory = typeFactory,
             namingStrategy = namingStrategy,
         )
+        if (schemaGenerator !is SqlFunctionGenerator && functions.isNotEmpty()) {
+            context.logger.warn("SQLite has no stored functions. Excluding @FunctionDefinition from the SQLite changelog.")
+        }
         val changelog = baseSchemeGenerator.generateChangeLog(
-            functions = functions,
+            functions = if (schemaGenerator is SqlFunctionGenerator) functions else emptyList(),
             tables = tables
         )
 

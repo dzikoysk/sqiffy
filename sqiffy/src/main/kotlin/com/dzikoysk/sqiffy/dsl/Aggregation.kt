@@ -1,5 +1,7 @@
 package com.dzikoysk.sqiffy.dsl
 
+import java.math.BigDecimal
+
 enum class AggregationType(val aggregationFunction: String) {
     COUNT("COUNT"),
     SUM("SUM"),
@@ -30,3 +32,11 @@ fun <N : Number> Column<N>.sum(): Aggregation<Long?> = Aggregation(AggregationTy
 fun <N : Number> Column<N>.avg(): Aggregation<Double?> = Aggregation(AggregationType.AVG, Double::class.javaObjectType, rawIdentifier, quotedIdentifier, name)
 fun <T> Column<T>.min(): Aggregation<T?> = Aggregation(AggregationType.MIN, type, rawIdentifier, quotedIdentifier, name)
 fun <T> Column<T>.max(): Aggregation<T?> = Aggregation(AggregationType.MAX, type, rawIdentifier, quotedIdentifier, name)
+
+@JvmName("sumDecimal")
+fun Column<BigDecimal>.sum(): Aggregation<BigDecimal?> =
+    Aggregation(AggregationType.SUM, BigDecimal::class.java, rawIdentifier, quotedIdentifier, name)
+
+@JvmName("avgDecimal")
+fun Column<BigDecimal>.avg(): Aggregation<BigDecimal?> =
+    Aggregation(AggregationType.AVG, BigDecimal::class.java, rawIdentifier, quotedIdentifier, name)

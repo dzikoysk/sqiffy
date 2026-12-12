@@ -2,7 +2,7 @@ package com.dzikoysk.sqiffy.changelog.builders
 
 import com.dzikoysk.sqiffy.changelog.Change
 import com.dzikoysk.sqiffy.changelog.Version
-import com.dzikoysk.sqiffy.changelog.generator.SqlSchemeGenerator
+import com.dzikoysk.sqiffy.changelog.generator.SqlFunctionGenerator
 import com.dzikoysk.sqiffy.definition.FunctionDefinitionData
 import com.dzikoysk.sqiffy.definition.FunctionVersionData
 
@@ -12,7 +12,7 @@ data class FunctionChangelog(
 )
 
 internal class VersionedFunctionBuilder(
-    private val sqlSchemeGenerator: SqlSchemeGenerator,
+    private val sqlSchemeGenerator: SqlFunctionGenerator?,
 ) {
 
     fun generateFunctionChangelog(definitions: List<FunctionDefinitionData>): FunctionChangelog {
@@ -25,7 +25,7 @@ internal class VersionedFunctionBuilder(
                 changes.add(
                     Change(
                         description = "create-function-${definition.name}",
-                        query = sqlSchemeGenerator.createFunction(
+                        query = requireNotNull(sqlSchemeGenerator) { "This dialect does not support stored functions" }.createFunction(
                             name = definition.name,
                             parameters = functionVersion.parameters.toTypedArray(),
                             returnType = functionVersion.returnType,

@@ -11,12 +11,16 @@ object Sqiffy {
         logger: SqiffyLogger = StdoutSqiffyLogger(),
         dataSource: HikariDataSource
     ): SqiffyDatabase<*> =
-        when {
-            dataSource.jdbcUrl.contains("mysql", ignoreCase = true) -> MySqlDatabase.createMySQLDatabase(logger, dataSource)
-            dataSource.jdbcUrl.contains("mariadb", ignoreCase = true) -> MySqlDatabase.createMySQLDatabase(logger, dataSource)
-            dataSource.jdbcUrl.contains("postgresql", ignoreCase = true) -> PostgresDatabase.createPostgresDatabase(logger, dataSource)
-            dataSource.jdbcUrl.contains("sqlite", ignoreCase = true) -> SqliteDatabase.createSqliteDatabase(logger, dataSource)
-            else -> throw IllegalArgumentException("Unsupported dialect for ${dataSource.jdbcUrl}")
+        with(dataSource.jdbcUrl) {
+            when {
+                startsWith("jdbc:sqlite:", ignoreCase = true) -> SqliteDatabase.createSqliteDatabase(logger, dataSource)
+                startsWith("jdbc:postgresql:", ignoreCase = true) -> PostgresDatabase.createPostgresDatabase(logger, dataSource)
+                startsWith("jdbc:mysql:", ignoreCase = true) ||
+                    startsWith("jdbc:mariadb:", ignoreCase = true) ||
+                    (startsWith("jdbc:h2:", ignoreCase = true) && contains(";MODE=MySQL", ignoreCase = true)) ->
+                    MySqlDatabase.createMySQLDatabase(logger, dataSource)
+                else -> throw IllegalArgumentException("Unsupported dialect for $this")
+            }
         }
 
 }

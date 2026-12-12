@@ -2,6 +2,7 @@ package com.dzikoysk.sqiffy.changelog.generator.dialects
 
 import com.dzikoysk.sqiffy.changelog.EnumState
 import com.dzikoysk.sqiffy.changelog.Enums
+import com.dzikoysk.sqiffy.changelog.generator.SqlFunctionGenerator
 import com.dzikoysk.sqiffy.definition.DataType
 import com.dzikoysk.sqiffy.definition.DataType.BINARY
 import com.dzikoysk.sqiffy.definition.DataType.DATE
@@ -14,7 +15,7 @@ import com.dzikoysk.sqiffy.definition.DataType.UUID_TYPE
 import com.dzikoysk.sqiffy.definition.PropertyData
 import com.dzikoysk.sqiffy.shared.multiline
 
-object MySqlSchemeGenerator : GenericSqlSchemeGenerator() {
+object MySqlSchemeGenerator : AlterableSqlSchemeGenerator(), SqlFunctionGenerator {
 
     override fun String.toQuoted(): String = "`$this`"
 

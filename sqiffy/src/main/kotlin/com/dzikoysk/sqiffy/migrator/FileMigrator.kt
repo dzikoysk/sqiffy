@@ -123,12 +123,11 @@ class FileMigrator(
     }
 
     private fun executeBody(database: SqiffyDatabase<*>, handle: Handle, body: String) {
-        // Postgres runs a whole multi-statement body (incl. dollar-quoted blocks) in one call; other
-        // drivers don't (SQLite would run only the first statement), so split into statements there.
-        if (database.getDialect() == Dialect.POSTGRESQL) {
-            handle.connection.createStatement().use { it.execute(body) }
-        } else {
-            handle.createScript(body).execute()
+        when (database.getDialect()) {
+            Dialect.POSTGRESQL -> handle.connection.createStatement().use { it.execute(body) }
+            // Xerial routes executeUpdate through sqlite3_exec, which understands trigger bodies.
+            Dialect.SQLITE -> handle.connection.createStatement().use { it.executeUpdate(body) }
+            Dialect.MYSQL -> handle.createScript(body).execute()
         }
     }
 
