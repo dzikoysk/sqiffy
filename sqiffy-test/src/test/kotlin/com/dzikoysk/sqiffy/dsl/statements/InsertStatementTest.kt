@@ -74,6 +74,19 @@ internal abstract class InsertStatementTest : IntegrationSpecification() {
     }
 
     @Test
+    fun `should ignore duplicate keys without an explicit conflict target`() {
+        repeat(2) {
+            database.insertOrIgnore(UserTable, conflictingColumns = { emptyList() }) {
+                it[UserTable.uuid] = UUID.randomUUID()
+                it[UserTable.name] = "Panda"
+                it[UserTable.wallet] = 0f
+                it[UserTable.role] = Role.USER
+            }.execute()
+        }
+        assertThat(database.select(UserTable).toList { it[UserTable.name] }).containsExactly("Panda")
+    }
+
+    @Test
     fun `should still insert non-conflicting rows with insertOrIgnore`() {
         database.insert(UserTable).values(UnidentifiedUser(uuid = UUID.randomUUID(), name = "Panda", role = Role.USER, displayName = null)).map { }
 

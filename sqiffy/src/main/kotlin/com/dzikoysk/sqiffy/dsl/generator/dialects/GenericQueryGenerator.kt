@@ -27,6 +27,11 @@ abstract class GenericQueryGenerator : SqlQueryGenerator {
     protected open fun renderAggregation(aggregation: Aggregation<*>): String =
         with(aggregation) { "$aggregationFunction(${distinctModifier()}${quotedIdentifier.toString(quoteType())})" }
 
+    internal fun GeneratorResult.onConflictDoNothing(columns: Collection<Column<*>>): GeneratorResult {
+        val target = if (columns.isEmpty()) "" else columns.joinToString(prefix = " (", postfix = ")") { it.name.toQuoted() }
+        return copy(query = "${query.removeSuffix(";")} ON CONFLICT$target DO NOTHING")
+    }
+
     protected fun ExpressionColumns.toUpdateValues(): String =
         this
             .map { (column, expression) -> "${column.name.toQuoted()} = $expression" }

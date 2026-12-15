@@ -5,7 +5,7 @@ package com.dzikoysk.sqiffy.migrator
 import org.slf4j.event.Level as Slf4jLevel
 import com.dzikoysk.sqiffy.SqiffyDatabase
 import com.dzikoysk.sqiffy.dialect.Dialect
-import com.dzikoysk.sqiffy.dialect.configureSqlite
+import com.dzikoysk.sqiffy.dialect.openSqliteConnection
 import java.util.logging.Level
 import liquibase.Liquibase
 import liquibase.Scope
@@ -71,15 +71,17 @@ class LiquibaseMigrator(
         }
 
         Scope.child(config) {
-            database.dataSource.connection.use { connection ->
-                if (database.getDialect() == Dialect.SQLITE) connection.configureSqlite()
+            val sqlite = database.getDialect() == Dialect.SQLITE
+            val jdbc = if (sqlite) database.dataSource.openSqliteConnection() else database.dataSource.connection
+            jdbc.use { connection ->
                 val target = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(JdbcConnection(connection))
                 Liquibase(changelogFile, ClassLoaderResourceAccessor(), target).use { liquibase ->
                     val updateCommand = CommandScope(*UpdateCommandStep.COMMAND_NAME)
                     updateCommand.addArgumentValue(DbUrlConnectionCommandStep.DATABASE_ARG, liquibase.database)
                     updateCommand.addArgumentValue(UpdateCommandStep.CHANGELOG_FILE_ARG, changelogFile)
                     updateCommand.addArgumentValue(ShowSummaryArgument.SHOW_SUMMARY, UpdateSummaryEnum.OFF)
-                    updateCommand.execute()
+                    if (sqlite) connection.withSqliteAlterMode { updateCommand.execute() }
+                    else updateCommand.execute()
                 }
             }
         }

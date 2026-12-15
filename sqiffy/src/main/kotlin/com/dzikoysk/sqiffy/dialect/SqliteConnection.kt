@@ -1,15 +1,31 @@
 package com.dzikoysk.sqiffy.dialect
 
 import com.dzikoysk.sqiffy.shared.sqliteInstantFormat
+import com.zaxxer.hikari.HikariDataSource
 import java.math.BigDecimal
 import java.math.MathContext
 import java.sql.Connection
 import java.time.Instant
+import java.util.Collections
+import java.util.WeakHashMap
 import org.sqlite.Collation
 import org.sqlite.Function
 import org.sqlite.SQLiteConnection
 
-internal fun Connection.configureSqlite() {
+private val configuredConnections = Collections.synchronizedMap(WeakHashMap<SQLiteConnection, Unit>())
+
+internal fun HikariDataSource.openSqliteConnection(): Connection {
+    val connection = getConnection()
+    try {
+        connection.configureSqlite()
+        return connection
+    } catch (failure: Throwable) {
+        connection.close()
+        throw failure
+    }
+}
+
+private fun Connection.configureSqlite() {
     val sqlite = unwrap(SQLiteConnection::class.java)
     createStatement().use { statement ->
         statement.execute("PRAGMA foreign_keys=ON")
@@ -18,6 +34,10 @@ internal fun Connection.configureSqlite() {
         }
     }
 
+    configuredConnections.computeIfAbsent(sqlite, ::registerSqliteFunctions)
+}
+
+private fun registerSqliteFunctions(sqlite: SQLiteConnection) {
     Function.create(sqlite, "sqiffy_decimal_valid", object : Function() {
         override fun xFunc() {
             val value = value_text(0)?.toBigDecimalOrNull() ?: return result(0)
@@ -36,7 +56,7 @@ internal fun Connection.configureSqlite() {
     }, 1, Function.FLAG_DETERMINISTIC)
     Function.create(sqlite, "sqiffy_real_text", object : Function() {
         override fun xFunc() {
-            result(value_double(0).toBigDecimal().toString())
+            result(value_double(0).toBigDecimal().toPlainString())
         }
     }, 1, Function.FLAG_DETERMINISTIC)
     Function.create(sqlite, "sqiffy_sum", DecimalAggregate(average = false), 1, 0)
@@ -57,7 +77,7 @@ internal fun Connection.configureSqlite() {
                 "%" -> left.remainder(right)
                 else -> return error("Unknown decimal operator")
             }
-            result(number.toString())
+            result(number.toPlainString())
         }
     }, 3, Function.FLAG_DETERMINISTIC)
 }
@@ -75,6 +95,6 @@ private class DecimalAggregate(private val average: Boolean) : Function.Aggregat
     override fun xFinal() {
         if (count == 0L) return result()
         val value = if (average) total.divide(count.toBigDecimal(), MathContext.DECIMAL128) else total
-        result(value.toString())
+        result(value.toPlainString())
     }
 }

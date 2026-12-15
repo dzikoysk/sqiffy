@@ -26,8 +26,8 @@ class LiquibaseGenerator(private val context: KspContext) {
                 """.trimIndent()
         )
 
-        versions.forEach { schemaChange ->
-            val sqlite = changeLog.sqlitePlan
+        val sqlite = changeLog.sqlitePlan
+        for (schemaChange in versions) {
             if (sqlite != null) {
                 val statements = sqlite.liquibaseStatements(schemaChange).joinToString(";\n")
                 createFile(
@@ -38,14 +38,11 @@ class LiquibaseGenerator(private val context: KspContext) {
                         %s;
                     """.trimIndent().format(statements)
                 )
-                return@forEach
+                continue
             }
 
-            var changeId = 0
-
-            schemaChange.changes.forEach { change ->
-                val currentId = ++changeId
-
+            schemaChange.changes.forEachIndexed { index, change ->
+                val currentId = index + 1
                 createFile(
                     path = "liquibase/${schemaChange.version}/${"%04d".format(currentId)}-${change.description}.sql",
                     content = """

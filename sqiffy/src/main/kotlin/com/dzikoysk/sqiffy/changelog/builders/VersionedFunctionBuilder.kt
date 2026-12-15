@@ -16,6 +16,8 @@ internal class VersionedFunctionBuilder(
 ) {
 
     fun generateFunctionChangelog(definitions: List<FunctionDefinitionData>): FunctionChangelog {
+        if (definitions.isEmpty()) return FunctionChangelog(emptyMap(), emptyMap())
+        requireNotNull(sqlSchemeGenerator) { "This dialect does not support stored functions" }
         val changelog = mutableMapOf<Version, MutableList<Change>>()
 
         definitions.forEach { definition ->
@@ -25,7 +27,7 @@ internal class VersionedFunctionBuilder(
                 changes.add(
                     Change(
                         description = "create-function-${definition.name}",
-                        query = requireNotNull(sqlSchemeGenerator) { "This dialect does not support stored functions" }.createFunction(
+                        query = sqlSchemeGenerator.createFunction(
                             name = definition.name,
                             parameters = functionVersion.parameters.toTypedArray(),
                             returnType = functionVersion.returnType,

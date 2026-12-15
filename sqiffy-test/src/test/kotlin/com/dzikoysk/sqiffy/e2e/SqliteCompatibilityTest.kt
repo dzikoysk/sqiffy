@@ -14,6 +14,7 @@ import com.dzikoysk.sqiffy.migrator.FileMigrator
 import com.dzikoysk.sqiffy.migrator.SqiffyMigrator
 import com.dzikoysk.sqiffy.shared.createSQLiteDataSource
 import com.dzikoysk.sqiffy.shared.createTestDatabaseFile
+import com.zaxxer.hikari.HikariDataSource
 import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
@@ -49,6 +50,28 @@ internal class SqliteCompatibilityTest {
     fun `should detect SQLite even with a PostgreSQL filename`() {
         Sqiffy.createDatabase(dataSource = createSQLiteDataSource(createTestDatabaseFile("postgresql-backup"))).use {
             assertThat(it.getDialect()).isEqualTo(Dialect.SQLITE)
+        }
+    }
+
+    @Test
+    fun `should recognize wrapped drivers and H2 modes without matching database names`() {
+        val urls = mapOf(
+            "jdbc:tc:postgresql:15:///db" to Dialect.POSTGRESQL,
+            "jdbc:p6spy:mysql://localhost/sqlite" to Dialect.MYSQL,
+            "jdbc:otel:postgresql://localhost/mysql" to Dialect.POSTGRESQL,
+            "jdbc:h2:mem:x;MODE=PostgreSQL;DB_CLOSE_DELAY=-1" to Dialect.POSTGRESQL,
+            "jdbc:h2:mem:x;MODE=MariaDB" to Dialect.MYSQL,
+            "jdbc:otel:p6spy:sqlite:postgresql.db" to Dialect.SQLITE
+        )
+        for ((url, dialect) in urls) {
+            HikariDataSource().use { pool ->
+                pool.jdbcUrl = url
+                assertThat(Sqiffy.createDatabase(dataSource = pool).getDialect()).describedAs(url).isEqualTo(dialect)
+            }
+        }
+        HikariDataSource().use { pool ->
+            pool.jdbcUrl = "jdbc:h2:mem:postgresql;MODE=MySQLExtra"
+            assertThatThrownBy { Sqiffy.createDatabase(dataSource = pool) }.isInstanceOf(IllegalArgumentException::class.java)
         }
     }
 
@@ -117,6 +140,25 @@ internal class SqliteCompatibilityTest {
         assertThatThrownBy {
             insertOrIgnore(UserTable, { listOf(it.name) }) { it[UserTable.name] = "Missing" }.execute()
         }.hasMessageContaining("NOT NULL")
+        assertThatThrownBy {
+            insertOrIgnore(UserTable, { emptyList() }) { it[UserTable.name] = "Missing" }.execute()
+        }.hasMessageContaining("NOT NULL")
+        assertThatThrownBy {
+            insertOrIgnore(UserTable, { emptyList() }) {
+                it[UserTable.uuid] = UUID.randomUUID()
+                it[UserTable.name] = "x".repeat(25)
+            }.execute()
+        }.hasMessageContaining("CHECK")
+    }
+
+    @Test
+    fun `should return plain decimal text from SQLite helpers`() = withDatabase {
+        val query = """
+            SELECT sqiffy_real_text(1e10), sqiffy_decimal_math('100', '/', '0.01'),
+                   sqiffy_sum('0.00000001'), sqiffy_avg('0.00000001')
+        """.trimIndent()
+        assertThat(rawQuery(query) { row -> (1..4).map { row.getString(it) } }.single())
+            .containsExactly("10000000000", "10000", "0.00000001", "0.00000001")
     }
 
     @Test

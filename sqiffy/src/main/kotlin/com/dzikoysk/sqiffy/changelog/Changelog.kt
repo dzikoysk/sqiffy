@@ -19,8 +19,6 @@ data class Changelog(
     val sqlitePlan: SqliteMigrationPlan? = null
 ) {
 
-    internal val sqliteSchemas get() = sqlitePlan?.schemas.orEmpty()
-
     fun getAllChanges(): List<SchemeChange> =
         (enumChanges + functionChanges + schemeChanges)
             .groupBy { it.version }

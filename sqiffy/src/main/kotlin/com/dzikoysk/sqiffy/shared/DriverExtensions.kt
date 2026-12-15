@@ -6,6 +6,11 @@ import java.io.File
 import java.nio.file.Path
 import kotlin.io.path.absolutePathString
 
+private val driverPrefix = Regex("^jdbc:(?:(?:tc|p6spy|otel):)*([a-z0-9]+):", RegexOption.IGNORE_CASE)
+
+internal fun String.jdbcDriver(): String? =
+    driverPrefix.find(this)?.groupValues?.get(1)?.lowercase()
+
 fun createHikariDataSource(
     driver: String,
     url: String,
@@ -18,7 +23,7 @@ fun createHikariDataSource(
             this.jdbcUrl = url
             this.driverClassName = driver
             this.maximumPoolSize = threadPool
-            if (url.startsWith("jdbc:sqlite:", ignoreCase = true)) {
+            if (url.jdbcDriver() == "sqlite") {
                 connectionInitSql = "PRAGMA foreign_keys=ON"
             }
             username?.also { this.username = it }

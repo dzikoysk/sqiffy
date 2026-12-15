@@ -76,16 +76,7 @@ class SqliteDatabase(state: SqiffyDatabaseConfig) : SqiffyDatabase<SqliteDatabas
                 state = SqiffyDatabaseConfig(
                     logger = logger,
                     dataSource = dataSource,
-                    localJdbi = Jdbi.create(ConnectionFactory {
-                        val connection = dataSource.connection
-                        try {
-                            connection.configureSqlite()
-                            connection
-                        } catch (failure: Throwable) {
-                            connection.close()
-                            throw failure
-                        }
-                    }).installGenericPlugins().also {
+                    localJdbi = Jdbi.create(ConnectionFactory(dataSource::openSqliteConnection)).installGenericPlugins().also {
                         it.registerArgument(UUIDArgumentFactory())
                         it.registerArgument(LocalDateArgumentFactory())
                         it.registerArgument(LocalDateTimeArgumentFactory())

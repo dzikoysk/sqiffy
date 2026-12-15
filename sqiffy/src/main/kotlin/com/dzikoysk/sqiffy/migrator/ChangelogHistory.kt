@@ -2,51 +2,56 @@ package com.dzikoysk.sqiffy.migrator
 
 import com.dzikoysk.sqiffy.SqiffyDatabase
 import com.dzikoysk.sqiffy.changelog.Enums
+import com.dzikoysk.sqiffy.changelog.Version
+import com.dzikoysk.sqiffy.dsl.Column
+import com.dzikoysk.sqiffy.dsl.Expression
 import com.dzikoysk.sqiffy.dsl.Values
-import com.dzikoysk.sqiffy.dsl.like
+import com.dzikoysk.sqiffy.dsl.eq
 import com.dzikoysk.sqiffy.dsl.generator.ParameterAllocator
 import com.dzikoysk.sqiffy.dsl.generator.bindArguments
 import com.dzikoysk.sqiffy.dsl.generator.toQueryColumn
+import com.dzikoysk.sqiffy.dsl.like
+import com.dzikoysk.sqiffy.transaction.JdbiTransaction
 import org.jdbi.v3.core.Handle
+import org.jdbi.v3.core.statement.Query
+import org.slf4j.event.Level
 
+private const val VERSION_KEY = "version"
 private const val CHANGESET_KEY_PREFIX = "changeset:"
 
-/**
- * Applied-changeset history in [SqiffyMetadataTable]: one row per migration
- * (`key = "changeset:<path>"`, `value = <checksum>`), prefixed so it coexists with
- * SqiffyMigrator's `version` row in the same table.
- */
+/** The current version and per-file checksums share one metadata table. */
 internal class ChangelogHistory(
     private val database: SqiffyDatabase<*>,
     private val metadataTable: SqiffyMetadataTable
 ) {
 
     fun ensureTable(handle: Handle) {
-        handle.execute(
-            database.sqlSchemeGenerator.createTable(
-                name = metadataTable.getName(),
-                properties = metadataTable.getColumns().map { it.getPropertyData() },
-                enums = Enums()
-            )
+        val query = database.sqlSchemeGenerator.createTable(
+            name = metadataTable.getName(),
+            properties = metadataTable.getColumns().map { it.getPropertyData() },
+            enums = Enums()
         )
+        database.logger.log(Level.DEBUG, query)
+        handle.execute(query)
+    }
+
+    fun currentVersion(handle: Handle): Version? =
+        select(handle, metadataTable.key eq VERSION_KEY, metadataTable.value).mapTo(String::class.java).firstOrNull()
+
+    fun recordVersion(handle: Handle, current: Version?, latest: Version) {
+        if (current == null) {
+            insert(handle, VERSION_KEY, latest)
+        } else {
+            database.with(JdbiTransaction(handle))
+                .update(metadataTable) { it[metadataTable.value] = latest }
+                .where { metadataTable.key eq VERSION_KEY }
+                .execute()
+        }
     }
 
     fun loadApplied(handle: Handle): MutableMap<String, String> {
-        val (where, whereArguments) = database.sqlQueryGenerator.createExpression(
-            allocator = ParameterAllocator(),
-            expression = metadataTable.key like "$CHANGESET_KEY_PREFIX%"
-        )
-
-        val query = database.sqlQueryGenerator.createSelectQuery(
-            tableName = metadataTable.getName(),
-            selected = listOf(metadataTable.key, metadataTable.value),
-            where = where,
-        ).query
-
         val applied = mutableMapOf<String, String>()
-
-        handle.createQuery(query)
-            .bindArguments(whereArguments)
+        select(handle, metadataTable.key like "$CHANGESET_KEY_PREFIX%", metadataTable.key, metadataTable.value)
             .map { rs, _ -> rs.getString(1) to rs.getString(2) }
             .list()
             .forEach { (key, value) ->
@@ -58,7 +63,20 @@ internal class ChangelogHistory(
         return applied
     }
 
-    fun record(handle: Handle, path: String, checksum: String) {
+    fun record(handle: Handle, path: String, checksum: String) =
+        insert(handle, CHANGESET_KEY_PREFIX + path, checksum)
+
+    private fun select(handle: Handle, condition: Expression<*, Boolean>, vararg columns: Column<*>): Query {
+        val (where, arguments) = database.sqlQueryGenerator.createExpression(ParameterAllocator(), condition)
+        val (query) = database.sqlQueryGenerator.createSelectQuery(
+            tableName = metadataTable.getName(),
+            selected = columns.toList(),
+            where = where
+        )
+        return handle.createQuery(query).bindArguments(arguments)
+    }
+
+    private fun insert(handle: Handle, key: String, value: String) {
         val allocator = ParameterAllocator()
 
         val (query, arguments) = database.sqlQueryGenerator.createInsertQuery(
@@ -72,8 +90,8 @@ internal class ChangelogHistory(
         ).updateResult
 
         val values = Values()
-        values[metadataTable.key] = CHANGESET_KEY_PREFIX + path
-        values[metadataTable.value] = checksum
+        values[metadataTable.key] = key
+        values[metadataTable.value] = value
 
         handle
             .createUpdate(query)

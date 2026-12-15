@@ -182,11 +182,12 @@ internal class SqiffySymbolProcessor(private val context: KspContext) : SymbolPr
             typeFactory = typeFactory,
             namingStrategy = namingStrategy,
         )
-        if (schemaGenerator !is SqlFunctionGenerator && functions.isNotEmpty()) {
+        val supportsFunctions = schemaGenerator is SqlFunctionGenerator
+        if (!supportsFunctions && functions.isNotEmpty()) {
             context.logger.warn("SQLite has no stored functions. Excluding @FunctionDefinition from the SQLite changelog.")
         }
         val changelog = baseSchemeGenerator.generateChangeLog(
-            functions = if (schemaGenerator is SqlFunctionGenerator) functions else emptyList(),
+            functions = if (supportsFunctions) functions else emptyList(),
             tables = tables
         )
 
