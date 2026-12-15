@@ -10,6 +10,7 @@ class LiquibaseGenerator(private val context: KspContext) {
         projectName: String,
         changeLog: Changelog
     ) {
+        val versions = changeLog.getAllChanges().filter { it.changes.isNotEmpty() }
         createFile(
             path = "liquibase/changelog-master.xml",
             content =
@@ -20,17 +21,28 @@ class LiquibaseGenerator(private val context: KspContext) {
                         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                         xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
                         https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
-                            ${changeLog.getAllChanges().joinToString(separator = " ") { """<includeAll path="liquibase/${it.version}" />""" }}
+                            ${versions.joinToString(separator = " ") { """<includeAll path="liquibase/${it.version}" />""" }}
                 </databaseChangeLog>
                 """.trimIndent()
         )
 
-        changeLog.getAllChanges().forEach { schemaChange ->
-            var changeId = 0
+        val sqlite = changeLog.sqlitePlan
+        for (schemaChange in versions) {
+            if (sqlite != null) {
+                val statements = sqlite.liquibaseStatements(schemaChange).joinToString(";\n")
+                createFile(
+                    path = "liquibase/${schemaChange.version}/0001-schema.sql",
+                    content = """
+                        --liquibase formatted sql
+                        --changeset $projectName:${schemaChange.version} splitStatements:true
+                        %s;
+                    """.trimIndent().format(statements)
+                )
+                continue
+            }
 
-            schemaChange.changes.forEach { change ->
-                val currentId = ++changeId
-
+            schemaChange.changes.forEachIndexed { index, change ->
+                val currentId = index + 1
                 createFile(
                     path = "liquibase/${schemaChange.version}/${"%04d".format(currentId)}-${change.description}.sql",
                     content = """

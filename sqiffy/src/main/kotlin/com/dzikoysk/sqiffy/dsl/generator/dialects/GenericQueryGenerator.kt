@@ -20,9 +20,17 @@ abstract class GenericQueryGenerator : SqlQueryGenerator {
     protected open fun Selectable.toIdentifier(): String =
         when (this) {
             is Column<*> -> "${table.getName().toQuoted()}.${name.toQuoted()}"
-            is Aggregation<*> -> "$aggregationFunction(${distinctModifier()}${quotedIdentifier.toString(quoteType())})"
+            is Aggregation<*> -> renderAggregation(this)
             else -> throw IllegalArgumentException("Unknown selectable type: $javaClass")
         }
+
+    protected open fun renderAggregation(aggregation: Aggregation<*>): String =
+        with(aggregation) { "$aggregationFunction(${distinctModifier()}${quotedIdentifier.toString(quoteType())})" }
+
+    internal fun GeneratorResult.onConflictDoNothing(columns: Collection<Column<*>>): GeneratorResult {
+        val target = if (columns.isEmpty()) "" else columns.joinToString(prefix = " (", postfix = ")") { it.name.toQuoted() }
+        return copy(query = "${query.removeSuffix(";")} ON CONFLICT$target DO NOTHING")
+    }
 
     protected fun ExpressionColumns.toUpdateValues(): String =
         this
@@ -115,7 +123,7 @@ abstract class GenericQueryGenerator : SqlQueryGenerator {
                 )
             is Aggregation<*> ->
                 GeneratorResult(
-                    query = "${expression.aggregationFunction}(${expression.distinctModifier()}${expression.quotedIdentifier.toString(quoteType())})"
+                    query = expression.toIdentifier()
                 )
             is ConstExpression<*> ->
                 Arguments(allocator).let {

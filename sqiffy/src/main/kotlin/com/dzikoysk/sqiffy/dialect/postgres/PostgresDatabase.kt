@@ -4,6 +4,7 @@ import com.dzikoysk.sqiffy.SqiffyDatabase
 import com.dzikoysk.sqiffy.SqiffyDatabaseConfig
 import com.dzikoysk.sqiffy.SqiffyLogger
 import com.dzikoysk.sqiffy.StdoutSqiffyLogger
+import com.dzikoysk.sqiffy.changelog.Changelog
 import com.dzikoysk.sqiffy.changelog.ChangelogBuilder
 import com.dzikoysk.sqiffy.changelog.generator.dialects.PostgreSqlSchemeGenerator
 import com.dzikoysk.sqiffy.definition.NamingStrategy.RAW
@@ -15,6 +16,8 @@ import com.dzikoysk.sqiffy.transaction.JdbiTransaction
 import com.dzikoysk.sqiffy.transaction.NoTransaction
 import com.dzikoysk.sqiffy.transaction.Transaction
 import com.zaxxer.hikari.HikariDataSource
+import kotlin.reflect.KClass
+import kotlin.reflect.KProperty
 import org.jdbi.v3.core.Handle
 import org.jdbi.v3.postgres.PostgresPlugin
 
@@ -79,6 +82,9 @@ class PostgresDatabase(state: SqiffyDatabaseConfig) : PostgresDslHandle, SqiffyD
 
     override fun select(table: Table): SelectStatement =
         super<PostgresDslHandle>.select(table)
+
+    fun generateChangeLog(tables: List<KClass<*>>, functions: List<KProperty<*>>): Changelog =
+        changelogBuilder.generateChangeLogAtRuntime(tables = tables, functions = functions)
 
     companion object {
         fun createPostgresDatabase(

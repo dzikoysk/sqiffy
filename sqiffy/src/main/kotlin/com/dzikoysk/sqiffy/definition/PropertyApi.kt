@@ -38,6 +38,9 @@ data class PropertyData(
     val nullable: Boolean,
 )
 
+val PropertyData.isSerial: Boolean
+    get() = type == DataType.SERIAL || type == DataType.BIGSERIAL
+
 fun Property.toPropertyData(typeFactory: TypeFactory, namingStrategy: NamingStrategy): PropertyData =
     PropertyData(
         name = name,

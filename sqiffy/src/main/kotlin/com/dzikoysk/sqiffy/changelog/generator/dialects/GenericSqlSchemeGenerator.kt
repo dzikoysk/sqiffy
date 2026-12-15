@@ -1,6 +1,7 @@
 package com.dzikoysk.sqiffy.changelog.generator.dialects
 
 import com.dzikoysk.sqiffy.changelog.Enums
+import com.dzikoysk.sqiffy.changelog.generator.SqlAlterTableGenerator
 import com.dzikoysk.sqiffy.changelog.generator.SqlSchemeGenerator
 import com.dzikoysk.sqiffy.definition.DataType
 import com.dzikoysk.sqiffy.definition.DataType.BOOLEAN
@@ -39,25 +40,8 @@ abstract class GenericSqlSchemeGenerator : SqlSchemeGenerator {
     override fun renameColumn(tableName: String, currentName: String, renameTo: String): String =
         "ALTER TABLE ${tableName.toQuoted()} RENAME COLUMN ${currentName.toQuoted()} TO ${renameTo.toQuoted()}"
 
-    override fun retypeColumn(tableName: String, oldProperty: PropertyData, newProperty: PropertyData, enums: Enums): String =
-        "ALTER TABLE ${tableName.toQuoted()} MODIFY ${newProperty.name.toQuoted()} ${createDataTypeWithAttributes(newProperty, enums)}"
-
     override fun removeColumn(tableName: String, columnName: String): String =
         "ALTER TABLE ${tableName.toQuoted()} DROP COLUMN ${columnName.toQuoted()}"
-
-    /* Constraints */
-
-    override fun createPrimaryKey(tableName: String, name: String, on: List<PropertyData>): String =
-        """ALTER TABLE ${tableName.toQuoted()} ADD CONSTRAINT ${name.toQuoted()} PRIMARY KEY (${on.joinToString(separator = ", ") { it.name.toQuoted() }})"""
-
-    override fun removePrimaryKey(tableName: String, name: String): String =
-        """ALTER TABLE ${tableName.toQuoted()} DROP PRIMARY KEY"""
-
-    override fun createForeignKey(tableName: String, name: String, on: PropertyData, foreignTable: String, foreignColumn: PropertyData): String =
-        """ALTER TABLE ${tableName.toQuoted()} ADD CONSTRAINT ${name.toQuoted()} FOREIGN KEY (${on.name.toQuoted()}) REFERENCES ${foreignTable.toQuoted()} (${foreignColumn.name.toQuoted()})"""
-
-    override fun removeForeignKey(tableName: String, name: String): String =
-        """ALTER TABLE ${tableName.toQuoted()} DROP FOREIGN KEY ${name.toQuoted()}"""
 
     /* Indices */
 
@@ -128,5 +112,26 @@ abstract class GenericSqlSchemeGenerator : SqlSchemeGenerator {
 
     open fun String.toQuoted(): String =
         "\"$this\""
+
+}
+
+abstract class AlterableSqlSchemeGenerator : GenericSqlSchemeGenerator(), SqlAlterTableGenerator {
+
+    override fun retypeColumn(tableName: String, oldProperty: PropertyData, newProperty: PropertyData, enums: Enums): String =
+        "ALTER TABLE ${tableName.toQuoted()} MODIFY ${newProperty.name.toQuoted()} ${createDataTypeWithAttributes(newProperty, enums)}"
+
+    /* Constraints */
+
+    override fun createPrimaryKey(tableName: String, name: String, on: List<PropertyData>): String =
+        """ALTER TABLE ${tableName.toQuoted()} ADD CONSTRAINT ${name.toQuoted()} PRIMARY KEY (${on.joinToString(separator = ", ") { it.name.toQuoted() }})"""
+
+    override fun removePrimaryKey(tableName: String, name: String): String =
+        """ALTER TABLE ${tableName.toQuoted()} DROP PRIMARY KEY"""
+
+    override fun createForeignKey(tableName: String, name: String, on: PropertyData, foreignTable: String, foreignColumn: PropertyData): String =
+        """ALTER TABLE ${tableName.toQuoted()} ADD CONSTRAINT ${name.toQuoted()} FOREIGN KEY (${on.name.toQuoted()}) REFERENCES ${foreignTable.toQuoted()} (${foreignColumn.name.toQuoted()})"""
+
+    override fun removeForeignKey(tableName: String, name: String): String =
+        """ALTER TABLE ${tableName.toQuoted()} DROP FOREIGN KEY ${name.toQuoted()}"""
 
 }

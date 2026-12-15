@@ -13,5 +13,6 @@ dependencies {
     api("org.jdbi:jdbi3-jackson2:$jdbi")
 
     val liquibase = "4.33.0"
+    compileOnly("org.xerial:sqlite-jdbc:3.53.1.0")
     compileOnly("org.liquibase:liquibase-core:$liquibase")
 }

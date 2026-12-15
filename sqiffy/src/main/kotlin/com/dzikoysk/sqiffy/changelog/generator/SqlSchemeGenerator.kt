@@ -18,8 +18,6 @@ interface SqlSchemeGenerator {
 
     fun renameColumn(tableName: String, currentName: String, renameTo: String): String
 
-    fun retypeColumn(tableName: String, oldProperty: PropertyData, newProperty: PropertyData, enums: Enums): String
-
     fun removeColumn(tableName: String, columnName: String): String
 
     /* Enums */
@@ -27,6 +25,26 @@ interface SqlSchemeGenerator {
     fun createEnum(name: String, values: List<String>): String?
 
     fun addEnumValues(enum: EnumState, values: List<String>, inUse: List<Pair<String, PropertyData>>): String?
+
+    /* Indices */
+
+    fun createIndex(tableName: String, name: String, on: List<String>): String
+
+    fun createUniqueIndex(tableName: String, name: String, on: List<String>): String
+
+    fun removeIndex(tableName: String, name: String): String
+
+}
+
+interface SqlFunctionGenerator {
+
+    fun createFunction(name: String, parameters: Array<String>, returnType: String, body: String): String
+
+}
+
+interface SqlAlterTableGenerator : SqlSchemeGenerator {
+
+    fun retypeColumn(tableName: String, oldProperty: PropertyData, newProperty: PropertyData, enums: Enums): String
 
     /* Constraints */
 
@@ -38,18 +56,4 @@ interface SqlSchemeGenerator {
 
     fun removeForeignKey(tableName: String, name: String): String
 
-    /* Indices */
-
-    fun createIndex(tableName: String, name: String, on: List<String>): String
-
-    fun createUniqueIndex(tableName: String, name: String, on: List<String>): String
-
-    fun removeIndex(tableName: String, name: String): String
-
-    /* Functions */
-
-    fun createFunction(name: String, parameters: Array<String>, returnType: String, body: String): String
-
 }
-
-

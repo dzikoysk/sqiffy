@@ -6,6 +6,7 @@ import com.dzikoysk.sqiffy.definition.NULL_VALUE
 import com.dzikoysk.sqiffy.definition.ParsedDefinition
 import com.dzikoysk.sqiffy.definition.PropertyData
 import com.dzikoysk.sqiffy.definition.TypeDefinition
+import com.dzikoysk.sqiffy.definition.isSerial
 import com.dzikoysk.sqiffy.dsl.Row
 import com.dzikoysk.sqiffy.processor.SqiffySymbolProcessorProvider.KspContext
 import com.dzikoysk.sqiffy.processor.toClassName
@@ -64,14 +65,8 @@ class EntityGenerator(private val context: KspContext) {
         val entityClassName = ClassName(entityFile.packageName, entityName)
         entityFile.writeTo(context.codeGenerator, Dependencies(true))
 
-        if (properties.any { it.type == DataType.SERIAL || it.type == DataType.BIGSERIAL }) {
-            val serialProperties = properties.filter { it.type == DataType.SERIAL || it.type == DataType.BIGSERIAL }
-
-            val requiredProperties = properties
-                .filter { it.type != DataType.SERIAL && it.type != DataType.BIGSERIAL }
-                .takeIf { it.isNotEmpty() }
-                ?: return
-
+        val (serialProperties, requiredProperties) = properties.partition(PropertyData::isSerial)
+        if (serialProperties.isNotEmpty() && requiredProperties.isNotEmpty()) {
             val matchedDtoMethods = dtoMethods
                 .filter { requiredProperties.containsAll(it.selectedProperties) }
 

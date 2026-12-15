@@ -115,9 +115,8 @@ The import is **opt-in**: it only runs when `liquibaseChangelogTable` is set (de
 cutover has taken, you can drop the argument again so the migrator stops probing for that table.
 
 ::: tip Notes
-- Multi-statement scripts work on every dialect: PostgreSQL runs the whole body in one go (so
-  dollar-quoted PL/pgSQL functions execute as written), while MySQL/SQLite split each script into
-  individual statements. PostgreSQL-only syntax (dollar quoting, `ALTER TYPE`) is, of course, still PostgreSQL-only.
+- PostgreSQL and SQLite execute an entire script in one call, including PL/pgSQL functions or SQLite trigger bodies.
+  MySQL splits scripts into individual statements.
 - Each script runs inside a transaction by default. For a statement that can't run in one (e.g.
   `CREATE INDEX CONCURRENTLY`), put `-- sqiffy: no-transaction` on its own line in the script and it
   runs in autocommit instead. Such a script isn't atomic, so a mid-script failure leaves partial work:

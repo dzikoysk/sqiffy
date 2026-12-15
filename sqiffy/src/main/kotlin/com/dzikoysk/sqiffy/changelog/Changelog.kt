@@ -15,7 +15,8 @@ data class Changelog(
     val tables: Map<ParsedDefinition, TableName>,
     private val enumChanges: List<SchemeChange>,
     private val functionChanges: List<SchemeChange>,
-    private val schemeChanges: List<SchemeChange>
+    private val schemeChanges: List<SchemeChange>,
+    val sqlitePlan: SqliteMigrationPlan? = null
 ) {
 
     fun getAllChanges(): List<SchemeChange> =

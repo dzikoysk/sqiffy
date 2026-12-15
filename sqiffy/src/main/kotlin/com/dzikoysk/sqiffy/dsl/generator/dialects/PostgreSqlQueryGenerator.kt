@@ -95,22 +95,8 @@ object PostgreSqlQueryGenerator : GenericQueryGenerator() {
         tableName: String,
         columns: List<QueryColumn>,
         conflictingColumns: Collection<Column<*>>,
-    ): GeneratorResult {
-        val arguments = Arguments(allocator)
-        val values = createInsertValues(arguments, columns)
-
-        return GeneratorResult(
-            query =
-                multiline("""
-                    INSERT INTO ${tableName.toQuoted()}
-                    (${columns.joinToString(separator = ", ") { it.name.toQuoted() }})
-                    VALUES ($values)
-                    ON CONFLICT (${conflictingColumns.joinToString(separator = ", ") { it.name.toQuoted() }})
-                    DO NOTHING
-                """),
-            arguments = arguments
-        )
-    }
+    ): GeneratorResult =
+        createInsertQuery(allocator, tableName, columns, null).updateResult.onConflictDoNothing(conflictingColumns)
 
     data class UpsertGeneratorResult(
         val query: String,
