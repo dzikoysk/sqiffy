@@ -48,25 +48,22 @@ class ChangelogBuilder(
         val state: TableAnalysisState
     ) {
 
-        fun registerChange(supplier: SqlAlterTableGenerator.() -> Pair<String, String>) {
+        fun registerChange(supplier: SqlSchemeGenerator.() -> Pair<String, String>) {
             // SQLite renders the entire version once all constraints and indices have been resolved.
             if (sqlSchemeGenerator === SqliteSchemeGenerator) return
-            require(sqlSchemeGenerator is SqlAlterTableGenerator) { "Missing ALTER TABLE support for $sqlSchemeGenerator" }
             val (description, query) = sqlSchemeGenerator.supplier()
             if (query.isNotBlank()) changes.add(Change(description, query))
         }
 
-        fun checkIfConstraintOrIndexNameAlreadyUsed(name: String) =
-            currentScheme
-                .flatMap { table ->
-                    val constraints = table.constraints.map { table.tableName to it }
-                    val indices = table.indices.map { table.tableName to it.name }
-                    constraints + indices
-                }
-                .firstOrNull { (_, constraint) -> constraint == name }
-                ?.also { (table, constraint) ->
-                    throw IllegalStateException("Constraint (or Index) with name '${constraint}' defined in table '${this.state.tableName}' already exists in table '$table'")
-                }
+        fun registerAlter(supplier: SqlAlterTableGenerator.() -> Pair<String, String>) = registerChange {
+            require(this is SqlAlterTableGenerator) { "Missing ALTER TABLE support for $this" }
+            supplier()
+        }
+
+        fun checkNameAvailable(name: String) {
+            check(state.constraints.none { it.name == name }) { "Constraint $name already exists in ${state.tableName}" }
+            check(currentScheme.none { table -> table.indices.any { it.name == name } }) { "Index $name already exists" }
+        }
     }
 
     fun generateChangeLogAtRuntime(tables: Collection<KClass<*>>): Changelog =
@@ -97,6 +94,9 @@ class ChangelogBuilder(
         val propertiesState = mutableMapOf<Version, MutableMap<String, List<PropertyData>>>()
 
         val tableStates = tables.associateWith {
+            require(it.definition.versions.zipWithNext().all { (a, b) -> a.version < b.version }) {
+                "Schema versions for ${it.source} must be unique and in lexicographic order. Zero-pad numeric components."
+            }
             TableAnalysisState(
                 changesToApply = ArrayDeque(it.definition.versions),
                 source = it.source,

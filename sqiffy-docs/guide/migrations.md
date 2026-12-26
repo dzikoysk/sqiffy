@@ -34,7 +34,11 @@ See the following sections for more details about each migrator.
 
 ## Sqiffy migrator
 
-Sqiffy migrator is a simple built-in tool that allows you to run a set of required changes to the database.
+`SqiffyMigrator` applies generated changes in lexicographic version order. Declare each table's
+versions in that order, with no duplicates. For new histories, zero-pad numeric components,
+for example `1.0.09` followed by `1.0.10`. Keep deployed version labels unchanged. Sqiffy rejects
+out-of-order declarations that older releases could silently skip.
+
 You can also adjust table name used to store data about past migrations and run callbacks before and after each version is applied:
 
 ```kotlin
@@ -95,6 +99,29 @@ val migrator = FileMigrator(
 
 `checksumPolicy` controls what happens when an already-applied script's content later changes:
 `FAIL` aborts the migration (the safe default), `WARN` logs and continues, `IGNORE` stays silent.
+
+### SQLite foreign keys during file migrations
+
+SQLite can delete or update child rows when `DROP TABLE` triggers foreign key actions. Setting
+`PRAGMA foreign_keys=OFF` inside a transaction has no effect. `FileMigrator` requires the following
+marker on the first line of pending SQLite scripts that drop a table. You can also use it when
+updating both sides of a foreign key in the same script.
+
+```sql
+-- sqiffy: foreign-keys-off
+CREATE TABLE users_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+INSERT INTO users_new (id, name) SELECT id, name FROM users;
+DROP TABLE users;
+ALTER TABLE users_new RENAME TO users;
+```
+
+Sqiffy disables foreign keys before opening the transaction, runs the script and checks all
+foreign keys before committing the script and checksum together. It restores enforcement on
+success and failure. Keep deletes that rely on cascades in a separate, ordinary script.
+Recreate any required indexes and triggers in the rebuild script. If a script has already run on some installations,
+prepend only the marker and a newline. Sqiffy accepts the old checksum when the rest of the file is unchanged.
+The marker cannot be combined with `-- sqiffy: no-transaction`. Let Sqiffy manage
+the transaction and connection settings.
 
 ### Migrating from Liquibase
 

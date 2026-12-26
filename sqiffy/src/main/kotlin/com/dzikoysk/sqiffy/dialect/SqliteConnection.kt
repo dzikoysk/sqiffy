@@ -6,6 +6,8 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.sql.Connection
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.util.Collections
 import java.util.WeakHashMap
 import org.sqlite.Collation
@@ -37,6 +39,15 @@ private fun Connection.configureSqlite() {
     configuredConnections.computeIfAbsent(sqlite, ::registerSqliteFunctions)
 }
 
+private fun SQLiteConnection.textFunction(name: String, convert: (String) -> String) {
+    Function.create(this, name, object : Function() {
+        override fun xFunc() {
+            val value = value_text(0) ?: return result()
+            result(convert(value))
+        }
+    }, 1, Function.FLAG_DETERMINISTIC)
+}
+
 private fun registerSqliteFunctions(sqlite: SQLiteConnection) {
     Function.create(sqlite, "sqiffy_decimal_valid", object : Function() {
         override fun xFunc() {
@@ -48,10 +59,18 @@ private fun registerSqliteFunctions(sqlite: SQLiteConnection) {
             result(if (valid || value.signum() == 0) 1 else 0)
         }
     }, 3, Function.FLAG_DETERMINISTIC)
-    Function.create(sqlite, "sqiffy_instant", object : Function() {
+    sqlite.textFunction("sqiffy_instant") { sqliteInstantFormat.format(Instant.parse(it)) }
+    sqlite.textFunction("sqiffy_date") { LocalDate.parse(it).toString() }
+    sqlite.textFunction("sqiffy_datetime") { LocalDateTime.parse(it).toString() }
+    Function.create(sqlite, "sqiffy_integer", object : Function() {
         override fun xFunc() {
-            val timestamp = value_text(0) ?: return result()
-            result(sqliteInstantFormat.format(Instant.parse(timestamp)))
+            val value = value_text(0) ?: return result()
+            val decimal = value.toBigDecimalOrNull() ?: return error("Invalid SQLite integer '$value'")
+            try {
+                result(decimal.longValueExact())
+            } catch (_: ArithmeticException) {
+                error("Cannot convert '$value' to an exact SQLite integer")
+            }
         }
     }, 1, Function.FLAG_DETERMINISTIC)
     Function.create(sqlite, "sqiffy_real_text", object : Function() {

@@ -2,11 +2,13 @@ package com.dzikoysk.sqiffy.changelog.generator.dialects
 
 import com.dzikoysk.sqiffy.changelog.EnumState
 import com.dzikoysk.sqiffy.changelog.Enums
+import com.dzikoysk.sqiffy.changelog.Version
 import com.dzikoysk.sqiffy.definition.DataType
 import com.dzikoysk.sqiffy.definition.DataType.*
 import com.dzikoysk.sqiffy.definition.PropertyData
 import com.dzikoysk.sqiffy.shared.sqliteInstantFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 object SqliteSchemeGenerator : GenericSqlSchemeGenerator() {
@@ -33,13 +35,20 @@ object SqliteSchemeGenerator : GenericSqlSchemeGenerator() {
             else -> createRegularDataType(property)
         }
 
-    internal fun column(property: PropertyData, enums: Enums): String =
-        "${property.name.toQuoted()} ${createDataTypeWithAttributes(property, enums)}"
+    internal fun column(property: PropertyData, version: Version): String {
+        // Two columns can map different value histories to the same Kotlin enum.
+        val enums = Enums(availableEnums = {
+            val enum = requireNotNull(property.enumDefinition)
+            val values = enum.versions.filter { it.version <= version }.flatMap { it.values }
+            mapOf(enum.getMappedTypeDefinition() to EnumState(enum.name, values))
+        })
+        return "${property.name.toQuoted()} ${createDataTypeWithAttributes(property, enums)}"
+    }
 
     override fun createDataTypeWithAttributes(property: PropertyData, availableEnums: Enums): String {
         val column = property.name.toQuoted()
         val check = when (property.type) {
-            INT -> "typeof($column) = 'integer' AND $column BETWEEN -2147483648 AND 2147483647"
+            INT, SERIAL -> "typeof($column) = 'integer' AND $column BETWEEN -2147483648 AND 2147483647"
             LONG -> "typeof($column) = 'integer'"
             FLOAT, DOUBLE -> "typeof($column) IN ('integer', 'real')"
             NUMERIC, DECIMAL -> {
@@ -49,9 +58,16 @@ object SqliteSchemeGenerator : GenericSqlSchemeGenerator() {
                 require(parts.isEmpty() || (parts.size <= 2 && precision > 0 && scale in 0..precision)) {
                     "Invalid SQLite decimal precision for ${property.name}"
                 }
-                "sqiffy_decimal_valid($column, $precision, $scale)"
+                "typeof($column) = 'text' AND sqiffy_decimal_valid($column, $precision, $scale)"
             }
+            BINARY -> "typeof($column) = 'blob'"
             BOOLEAN -> "$column IN (0, 1)"
+            DATE, DATETIME, TIMESTAMP -> {
+                if (property.rawDefault && property.default?.trim(' ', '(', ')').equals("CURRENT_TIMESTAMP", ignoreCase = true)) {
+                    error("SQLite CURRENT_TIMESTAMP is incompatible with ${property.type} column $column")
+                }
+                "$column = ${property.type.sqliteTimeFunction()}($column)"
+            }
             CHAR, VARCHAR -> "length($column) <= ${property.details!!.toInt()}"
             UUID_TYPE -> "length($column) = 36 AND $column GLOB '????????-????-????-????-????????????' " +
                 "AND length(replace($column, '-', '')) = 32 AND $column NOT GLOB '*[^0-9a-fA-F-]*'"
@@ -72,7 +88,10 @@ object SqliteSchemeGenerator : GenericSqlSchemeGenerator() {
             BINARY -> "X'${rawDefault.toByteArray().joinToString("") { "%02x".format(it) }}'"
             TIMESTAMP -> sqliteInstantFormat.format(Instant.parse(rawDefault)).literal()
             DATETIME -> LocalDateTime.parse(rawDefault).toString().literal()
-            DATE, CHAR, VARCHAR, TEXT, UUID_TYPE, ENUM, NUMERIC, DECIMAL -> rawDefault.literal()
+            DATE -> LocalDate.parse(rawDefault).toString().literal()
+            INT, SERIAL -> rawDefault.toBigDecimal().intValueExact().toString()
+            LONG, BIGSERIAL -> rawDefault.toBigDecimal().longValueExact().toString()
+            CHAR, VARCHAR, TEXT, UUID_TYPE, ENUM, NUMERIC, DECIMAL -> rawDefault.literal()
             else -> null
         }
 
@@ -81,4 +100,11 @@ object SqliteSchemeGenerator : GenericSqlSchemeGenerator() {
 
     override fun String.toQuoted(): String =
         "\"${replace("\"", "\"\"")}\""
+}
+
+internal fun DataType.sqliteTimeFunction(): String = when (this) {
+    DATE -> "sqiffy_date"
+    DATETIME -> "sqiffy_datetime"
+    TIMESTAMP -> "sqiffy_instant"
+    else -> error("Expected a date or time type, got $this")
 }

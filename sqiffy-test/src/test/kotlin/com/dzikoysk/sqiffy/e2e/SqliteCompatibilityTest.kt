@@ -56,6 +56,9 @@ internal class SqliteCompatibilityTest {
     @Test
     fun `should recognize wrapped drivers and H2 modes without matching database names`() {
         val urls = mapOf(
+            "jdbc:mysql+srv://cluster/db" to Dialect.MYSQL,
+            "jdbc:log4jdbc:postgresql://localhost/db" to Dialect.POSTGRESQL,
+            "jdbc:aws-wrapper:postgresql://localhost/db" to Dialect.POSTGRESQL,
             "jdbc:tc:postgresql:15:///db" to Dialect.POSTGRESQL,
             "jdbc:p6spy:mysql://localhost/sqlite" to Dialect.MYSQL,
             "jdbc:otel:postgresql://localhost/mysql" to Dialect.POSTGRESQL,
@@ -185,8 +188,48 @@ internal class SqliteCompatibilityTest {
         val total = amount + BigDecimal("2.52")
         assertThat(select(LedgerTable).slice(sum, avg).toList { it[sum] to it[avg] })
             .containsExactly(total to total.divide(BigDecimal("2")))
+        val groupedSum = Aggregation<BigDecimal>(AggregationType.SUM, BigDecimal::class.java, sum.rawIdentifier, sum.quotedIdentifier)
+        assertThat(select(LedgerTable).slice(groupedSum).groupBy(LedgerTable.account)
+            .having { groupedSum + BigDecimal.ONE greaterThan total }
+            .toList { it[groupedSum] }).containsExactly(total)
+
+        update(LedgerTable) {
+            it[LedgerTable.amount] = MathExpression<Column<BigDecimal>, BigDecimal>(
+                MathOperator.ADD, LedgerTable.amount, LedgerTable.amount
+            )
+        }.execute()
+        assertThat(select(LedgerTable).slice(sum).toList { it[sum] }).containsExactly(total + total)
         assertThatThrownBy { add(3, BigDecimal("0.000000001"), start) }.hasMessageContaining("CHECK")
         assertThatThrownBy { add(1, amount, start) }.hasMessageContaining("UNIQUE")
+    }
+
+    @Test
+    fun `should normalize legacy file migration timestamps before comparing instants`() {
+        Sqiffy.createDatabase(dataSource = createSQLiteDataSource()).use { db ->
+            val files = mapOf(
+                "index" to "legacy.sql\nnormalize.sql",
+                "legacy.sql" to """
+                    CREATE TABLE ledger (entry INT, moment TEXT UNIQUE);
+                    CREATE TABLE links (moment TEXT REFERENCES ledger(moment) ON UPDATE SET NULL);
+                    INSERT INTO ledger VALUES (1, '2026-01-01T00:00:00Z'), (2, '2026-01-01T00:00:00.123Z');
+                    INSERT INTO links SELECT moment FROM ledger;
+                """,
+                "normalize.sql" to """
+                    -- sqiffy: foreign-keys-off
+                    UPDATE ledger SET moment = sqiffy_instant(moment);
+                    UPDATE links SET moment = sqiffy_instant(moment);
+                """.trimIndent()
+            )
+            db.runMigrations(FileMigrator("index", resourceLoader = files::get))
+            val start = Instant.parse("2026-01-01T00:00:00Z")
+            assertThat(db.rawQuery("SELECT count(*) FROM links JOIN ledger USING(moment)") { it.getInt(1) }).containsExactly(2)
+            assertThat(db.rawQuery("PRAGMA foreign_keys") { it.getInt(1) }).containsExactly(1)
+            fun entriesAt(instant: Instant) = db.select(LedgerTable).slice(LedgerTable.entry)
+                .where { LedgerTable.moment eq instant }.toList { it[LedgerTable.entry] }
+            assertThat(entriesAt(start)).containsExactly(1)
+            assertThat(entriesAt(start.plusMillis(123))).containsExactly(2)
+            assertThat(db.select(LedgerTable).where { LedgerTable.moment greaterThan start.plusMillis(999) }.exists()).isFalse()
+        }
     }
 
     @Test

@@ -6,7 +6,7 @@ import java.io.File
 import java.nio.file.Path
 import kotlin.io.path.absolutePathString
 
-private val driverPrefix = Regex("^jdbc:(?:(?:tc|p6spy|otel):)*([a-z0-9]+):", RegexOption.IGNORE_CASE)
+private val driverPrefix = Regex("^jdbc:(?:(?:tc|p6spy|otel|aws-wrapper|log4jdbc):)*([a-z0-9+]+):", RegexOption.IGNORE_CASE)
 
 internal fun String.jdbcDriver(): String? =
     driverPrefix.find(this)?.groupValues?.get(1)?.lowercase()

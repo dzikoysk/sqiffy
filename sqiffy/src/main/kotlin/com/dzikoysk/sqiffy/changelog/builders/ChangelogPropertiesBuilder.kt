@@ -18,6 +18,8 @@ class ChangelogPropertiesBuilder {
 
     internal fun generateProperties(context: ChangeLogGeneratorContext, namingStrategy: NamingStrategy) {
         with(context) {
+            val name = changeToApply.name ?: state.tableName
+            require(currentScheme.none { it !== state && it.tableName == name }) { "Table $name is already defined" }
             when {
                 /* rename table */
                 changeToApply.name != null && state.tableName != changeToApply.name -> {
@@ -26,7 +28,7 @@ class ChangelogPropertiesBuilder {
                     }
                     state.tableName = changeToApply.name
                 }
-                currentScheme.none { it.tableName == state.tableName } -> {
+                currentScheme.none { it === state } -> {
                     generateNewTable(context, namingStrategy)
                     return // properties are up-to-date
                 }
@@ -145,7 +147,7 @@ class ChangelogPropertiesBuilder {
                             newValue = { _ -> newProperty }
                         )
 
-                        registerChange {
+                        registerAlter {
                             "retype-column-${state.tableName}.${newProperty.name}" to retypeColumn(
                                 tableName = state.tableName,
                                 oldProperty = currentProperty,

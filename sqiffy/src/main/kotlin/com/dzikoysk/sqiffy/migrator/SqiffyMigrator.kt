@@ -71,7 +71,7 @@ class SqiffyMigrator(
 
                 val schema = changeLog.sqlitePlan?.schemaAt(version)
                 if (schema != null) {
-                    transaction.applySqliteChanges(changes, previous.orEmpty(), schema)
+                    transaction.applySqliteChanges(changes, previous.orEmpty(), schema, database.logger)
                     previous = schema
                 } else {
                     changes.forEach {
@@ -90,7 +90,9 @@ class SqiffyMigrator(
         }
 
         return when (database.getDialect()) {
-            Dialect.SQLITE -> database.getJdbi().withHandle<List<Version>, Exception> { it.sqliteMigration(::migrate) }
+            Dialect.SQLITE -> database.getJdbi().withHandle<List<Version>, Exception> { handle ->
+                handle.sqliteMigration(changed = { it.isNotEmpty() }, block = ::migrate)
+            }
             else -> database.getJdbi().inTransaction<List<Version>, Exception> { migrate(it) }
         }
     }

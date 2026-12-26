@@ -20,7 +20,7 @@ object Sqiffy {
         return when (dialect) {
             "sqlite" -> SqliteDatabase.createSqliteDatabase(logger, dataSource)
             "postgresql" -> PostgresDatabase.createPostgresDatabase(logger, dataSource)
-            "mysql", "mariadb" -> MySqlDatabase.createMySQLDatabase(logger, dataSource)
+            "mysql", "mysql+srv", "mariadb" -> MySqlDatabase.createMySQLDatabase(logger, dataSource)
             else -> throw IllegalArgumentException("Unsupported dialect for JDBC driver ${driver ?: "unknown"}")
         }
     }
