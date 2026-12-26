@@ -3,6 +3,8 @@ package com.dzikoysk.sqiffy.changelog.builders
 import com.dzikoysk.sqiffy.changelog.ChangelogBuilder.ChangeLogGeneratorContext
 import com.dzikoysk.sqiffy.definition.DataType.ENUM
 import com.dzikoysk.sqiffy.definition.DataType.NULL_TYPE
+import com.dzikoysk.sqiffy.definition.ForeignKey
+import com.dzikoysk.sqiffy.definition.PrimaryKey
 import com.dzikoysk.sqiffy.definition.NULL_STRING
 import com.dzikoysk.sqiffy.definition.NamingStrategy
 import com.dzikoysk.sqiffy.definition.PropertyDefinitionOperation.ADD
@@ -16,6 +18,8 @@ class ChangelogPropertiesBuilder {
 
     internal fun generateProperties(context: ChangeLogGeneratorContext, namingStrategy: NamingStrategy) {
         with(context) {
+            val name = changeToApply.name ?: state.tableName
+            require(currentScheme.none { it !== state && it.tableName == name }) { "Table $name is already defined" }
             when {
                 /* rename table */
                 changeToApply.name != null && state.tableName != changeToApply.name -> {
@@ -24,7 +28,7 @@ class ChangelogPropertiesBuilder {
                     }
                     state.tableName = changeToApply.name
                 }
-                currentScheme.none { it.tableName == state.tableName } -> {
+                currentScheme.none { it === state } -> {
                     generateNewTable(context, namingStrategy)
                     return // properties are up-to-date
                 }
@@ -102,6 +106,20 @@ class ChangelogPropertiesBuilder {
 
                         require(replaced) { "Cannot rename property ${propertyChange.name} to ${propertyChange.rename} in ${state.tableName} because it does not exist" }
 
+                        fun rename(name: String) = if (name == propertyChange.name) propertyChange.rename else name
+                        state.indices.replaceAll { it.copy(columns = it.columns.map(::rename)) }
+                        currentScheme.forEach { table ->
+                            table.constraints.replaceAll { key ->
+                                when (key) {
+                                    is PrimaryKey -> if (table === state) key.copy(on = key.on.map(::rename)) else key
+                                    is ForeignKey -> key.copy(
+                                        on = if (table === state) rename(key.on) else key.on,
+                                        references = if (key.referenced.qualifiedName == state.source) rename(key.references) else key.references
+                                    )
+                                }
+                            }
+                        }
+
                         registerChange {
                             "rename-column-${state.tableName}.${propertyChange.name}-to-${state.tableName}.${propertyChange.name}" to renameColumn(
                                 tableName = state.tableName,
@@ -110,7 +128,6 @@ class ChangelogPropertiesBuilder {
                             )
                         }
                     }
-                    // <!> SQLite may not support this
                     RETYPE -> {
                         val currentProperty = state.properties
                             .firstOrNull { it.name == propertyChange.name }
@@ -130,7 +147,7 @@ class ChangelogPropertiesBuilder {
                             newValue = { _ -> newProperty }
                         )
 
-                        registerChange {
+                        registerAlter {
                             "retype-column-${state.tableName}.${newProperty.name}" to retypeColumn(
                                 tableName = state.tableName,
                                 oldProperty = currentProperty,

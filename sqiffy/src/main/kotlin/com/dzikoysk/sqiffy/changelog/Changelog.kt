@@ -15,20 +15,15 @@ data class Changelog(
     val tables: Map<ParsedDefinition, TableName>,
     private val enumChanges: List<SchemeChange>,
     private val functionChanges: List<SchemeChange>,
-    private val schemeChanges: List<SchemeChange>
+    private val schemeChanges: List<SchemeChange>,
+    val sqlitePlan: SqliteMigrationPlan? = null
 ) {
 
     fun getAllChanges(): List<SchemeChange> =
         (enumChanges + functionChanges + schemeChanges)
             .groupBy { it.version }
-            .mapValues { (version, schemeChanges) ->
-                SchemeChange(
-                    version = version,
-                    changes = schemeChanges.flatMap { it.changes }
-                )
-            }
-            .values
-            .sortedBy { it.version }
+            .toSortedMap()
+            .map { (version, groups) -> SchemeChange(version, groups.flatMap { it.changes }) }
 
 }
 

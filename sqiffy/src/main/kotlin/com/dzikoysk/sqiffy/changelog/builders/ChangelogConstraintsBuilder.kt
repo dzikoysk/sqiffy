@@ -1,8 +1,6 @@
 package com.dzikoysk.sqiffy.changelog.builders
 
 import com.dzikoysk.sqiffy.changelog.ChangelogBuilder.ChangeLogGeneratorContext
-import com.dzikoysk.sqiffy.definition.Constraint
-import com.dzikoysk.sqiffy.definition.ConstraintDefinitionType.ADD_CONSTRAINT
 import com.dzikoysk.sqiffy.definition.ConstraintDefinitionType.REMOVE_CONSTRAINT
 import com.dzikoysk.sqiffy.definition.ConstraintType.FOREIGN_KEY
 import com.dzikoysk.sqiffy.definition.ConstraintType.PRIMARY_KEY
@@ -13,102 +11,50 @@ import com.dzikoysk.sqiffy.definition.toData
 
 internal class ChangelogConstraintsBuilder {
 
-    fun generateConstraints(context: ChangeLogGeneratorContext) {
-        with(context) {
-            for (constraint in changeToApply.constraints) {
-                when (constraint.type) {
-                    PRIMARY_KEY -> generatePrimaryKey(context, constraint)
-                    FOREIGN_KEY -> generateForeignKey(context, constraint)
+    fun generateConstraints(context: ChangeLogGeneratorContext) = with(context) {
+        for (constraint in changeToApply.constraints) {
+            val name = constraint.name
+            if (constraint.definitionType == REMOVE_CONSTRAINT) {
+                val removed = state.constraints.removeIf { it.name == name && it.type == constraint.type }
+                require(removed) { "Table ${state.tableName} has no ${constraint.type} named $name" }
+                registerAlter {
+                    when (constraint.type) {
+                        PRIMARY_KEY -> "remove-primary-key-$name" to removePrimaryKey(state.tableName, name)
+                        FOREIGN_KEY -> "remove-foreign-key-$name" to removeForeignKey(state.tableName, name)
+                    }
+                }
+                continue
+            }
+
+            val key = constraint.toData(typeFactory)
+            checkConstraintName(key)
+            when (key) {
+                is PrimaryKey -> {
+                    val columns = key.on.map { column ->
+                        state.properties.firstOrNull { it.name == column }
+                            ?: error("Column $column marked as primary key not found in table ${state.tableName}")
+                    }
+                    require(columns.none { it.nullable }) { "Column marked as primary key is nullable ($name = ${key.on})" }
+                    require(state.constraints.none { it.type == PRIMARY_KEY }) { "Table ${state.tableName} already has primary key" }
+                    registerAlter {
+                        "create-primary-key-$name" to createPrimaryKey(state.tableName, name, columns)
+                    }
+                }
+                is ForeignKey -> {
+                    val column = state.properties.firstOrNull { it.name == key.on }
+                        ?: error("Column ${key.on} marked as foreign key not found in table ${state.tableName}")
+                    check(column.type != DataType.SERIAL) { "Column ${key.on} marked as foreign key cannot be of type SERIAL" }
+                    val parent = currentScheme.firstOrNull { it.source == key.referenced.qualifiedName }
+                        ?: error("Foreign table ${key.referenced} not found")
+                    val referenced = parent.properties.firstOrNull { it.name == key.references }
+                        ?: error("Foreign table ${key.referenced} does not have column ${key.references}")
+                    registerAlter {
+                        "create-foreign-key-$name" to createForeignKey(state.tableName, name, column, parent.tableName, referenced)
+                    }
                 }
             }
+            state.constraints.add(key)
         }
     }
-
-    private fun generatePrimaryKey(context: ChangeLogGeneratorContext, constraint: Constraint) =
-        with (context) {
-            when (constraint.definitionType) {
-                ADD_CONSTRAINT -> {
-                    val primaryKey = constraint.toData(typeFactory) as PrimaryKey
-
-                    val primaryKeyProperties = primaryKey.on.map {
-                        state.properties
-                            .firstOrNull { property -> property.name == it }
-                            ?: throw IllegalStateException("Column $it marked as primary key not found in table ${state.tableName}")
-                    }
-
-                    require(primaryKeyProperties.none { it.nullable }) { "Column marked as primary key is nullable (${constraint.name} = ${constraint.on.contentToString()})" }
-                    require(state.constraints.none { it.type == PRIMARY_KEY }) { "Table ${state.tableName} already has primary key" }
-                    checkIfConstraintOrIndexNameAlreadyUsed(primaryKey.name)
-
-                    registerChange {
-                        "create-primary-key-${primaryKey.name}" to createPrimaryKey(
-                            tableName = state.tableName,
-                            name = primaryKey.name,
-                            on = primaryKeyProperties
-                        )
-                    }
-
-                    state.constraints.add(primaryKey)
-                }
-                REMOVE_CONSTRAINT -> {
-                    val removed = state.constraints.removeIf { it.name == constraint.name && it.type == PRIMARY_KEY }
-                    require(removed) { "Table ${state.tableName} doesn't have primary key to remove" }
-
-                    registerChange {
-                        "remove-primary-key-${constraint.name}" to removePrimaryKey(state.tableName, constraint.name)
-                    }
-                }
-            }
-        }
-
-    private fun generateForeignKey(context: ChangeLogGeneratorContext, constraint: Constraint) =
-        with (context) {
-            when (constraint.definitionType) {
-                ADD_CONSTRAINT -> {
-                    val foreignKey = constraint.toData(typeFactory) as ForeignKey
-                    checkIfConstraintOrIndexNameAlreadyUsed(foreignKey.name)
-
-                    val onColumn = state.properties
-                        .firstOrNull { it.name == foreignKey.on }
-                        ?: throw IllegalStateException("Column ${foreignKey.on} marked as foreign key not found in table ${state.tableName}")
-
-                    onColumn
-                        .takeIf { it.type != DataType.SERIAL }
-                        ?: throw IllegalStateException("Column ${foreignKey.on} marked as foreign key cannot be of type SERIAL")
-
-                    val foreignTable = currentScheme
-                        .firstOrNull { it.source == foreignKey.referenced.qualifiedName }
-                        ?: throw IllegalStateException("Foreign table ${foreignKey.referenced} not found")
-
-                    val foreignColumn = foreignTable
-                        .properties
-                        .firstOrNull { it.name == constraint.references }
-                        ?: throw IllegalStateException("Foreign table ${foreignKey.referenced} does not have column ${constraint.references}")
-
-                    registerChange {
-                        "create-foreign-key-${foreignKey.name}" to createForeignKey(
-                            tableName = state.tableName,
-                            name = foreignKey.name,
-                            on = onColumn,
-                            foreignTable = foreignTable.tableName,
-                            foreignColumn = foreignColumn
-                        )
-                    }
-
-                    state.constraints.add(foreignKey)
-                }
-                REMOVE_CONSTRAINT -> {
-                    val removed = state.constraints.removeIf { it.name == constraint.name }
-                    require(removed) { "Cannot remove foreign key, constraint ${constraint.name} not found" }
-
-                    registerChange {
-                        "remove-foreign-key-${constraint.name}" to removeForeignKey(
-                            tableName = state.tableName,
-                            name = constraint.name
-                        )
-                    }
-                }
-            }
-        }
 
 }

@@ -5,9 +5,16 @@ package com.dzikoysk.sqiffy.e2e
 import com.dzikoysk.sqiffy.api.Role
 import com.dzikoysk.sqiffy.api.Role.MODERATOR
 import com.dzikoysk.sqiffy.api.UserResponse
+import com.dzikoysk.sqiffy.changelog.ChangelogBuilder
+import com.dzikoysk.sqiffy.changelog.generator.dialects.MySqlSchemeGenerator
+import com.dzikoysk.sqiffy.changelog.table
 import com.dzikoysk.sqiffy.definition.ChangelogProvider
 import com.dzikoysk.sqiffy.definition.ChangelogProvider.LIQUIBASE
 import com.dzikoysk.sqiffy.definition.ChangelogProvider.SQIFFY
+import com.dzikoysk.sqiffy.definition.DataType
+import com.dzikoysk.sqiffy.definition.DefinitionVersion
+import com.dzikoysk.sqiffy.definition.NamingStrategy
+import com.dzikoysk.sqiffy.definition.Property
 import com.dzikoysk.sqiffy.dialect.postgres.PostgresDatabase
 import com.dzikoysk.sqiffy.domain.TestDefault
 import com.dzikoysk.sqiffy.domain.UnidentifiedUser
@@ -19,6 +26,7 @@ import com.dzikoysk.sqiffy.e2e.specification.SqiffyE2ETestSpecification
 import com.dzikoysk.sqiffy.e2e.specification.postgresDataSource
 import com.dzikoysk.sqiffy.infra.UserTable
 import com.dzikoysk.sqiffy.infra.insert
+import com.dzikoysk.sqiffy.migrator.SqiffyMigrator
 import com.dzikoysk.sqiffy.shared.H2Mode.MYSQL
 import com.dzikoysk.sqiffy.shared.createH2DataSource
 import com.dzikoysk.sqiffy.shared.createHikariDataSource
@@ -31,7 +39,9 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.UUID
+import kotlin.reflect.KClass
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -291,6 +301,13 @@ internal class H2MySQLModeDslE2ETest : DslE2ETest() {
 }
 
 internal class EmbeddedPostgresDslE2ETest : DslE2ETest() {
+    @Test
+    fun `should reject an unknown recorded version instead of skipping all changes`() {
+        val empty = database.generateChangeLog(emptyList())
+        assertThatThrownBy { database.runMigrations(SqiffyMigrator(empty)) }
+            .hasMessageContaining("version").hasMessageContaining("changelog")
+    }
+
     private val postgres = postgresDataSource()
     override fun createDataSource(): HikariDataSource = postgres.dataSource
     @AfterEach fun stop() { postgres.embeddedPostgres.close() }
@@ -340,6 +357,24 @@ internal class MariaDbDslE2ETest : DslE2ETest() {
 
 @Testcontainers
 internal class MySQLDslE2ETest : DslE2ETest() {
+    @Test
+    fun `should update all enum columns without a table change and retain column attributes`() {
+        fun roles(name: String, definition: KClass<*>) = table(name, DefinitionVersion(version = "1.0.0",
+            name = name, properties = arrayOf(
+                Property(name = "role", type = DataType.ENUM, enumDefinition = definition, default = "USER")
+            )))
+        val tables = listOf(roles("authors", RoleDefinition::class), roles("reviewers", staffRoleDefinition()))
+        val changes = ChangelogBuilder(MySqlSchemeGenerator, NamingStrategy.RAW).generateChangeLog(emptyList(), tables)
+        for (version in changes.getAllChanges()) {
+            for (change in version.changes) database.sql(change.query)
+        }
+        for (name in listOf("authors", "reviewers")) {
+            database.sql("INSERT INTO $name () VALUES ()", "INSERT INTO $name VALUES ('MODERATOR')")
+            assertThat(database.rawQuery("SELECT role FROM $name") { it.getString(1) }).containsExactlyInAnyOrder("USER", "MODERATOR")
+            assertThatThrownBy { database.sql("INSERT INTO $name VALUES (NULL)") }.hasMessageContaining("cannot be null")
+        }
+    }
+
     companion object {
         @Container
         private val MYSQL_CONTAINER = MySQLContainer(DockerImageName.parse("mysql:8.0.25"))

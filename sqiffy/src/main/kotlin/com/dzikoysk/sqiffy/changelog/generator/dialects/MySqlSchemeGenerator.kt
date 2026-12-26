@@ -2,6 +2,7 @@ package com.dzikoysk.sqiffy.changelog.generator.dialects
 
 import com.dzikoysk.sqiffy.changelog.EnumState
 import com.dzikoysk.sqiffy.changelog.Enums
+import com.dzikoysk.sqiffy.changelog.generator.SqlFunctionGenerator
 import com.dzikoysk.sqiffy.definition.DataType
 import com.dzikoysk.sqiffy.definition.DataType.BINARY
 import com.dzikoysk.sqiffy.definition.DataType.DATE
@@ -12,9 +13,8 @@ import com.dzikoysk.sqiffy.definition.DataType.BIGSERIAL
 import com.dzikoysk.sqiffy.definition.DataType.TIMESTAMP
 import com.dzikoysk.sqiffy.definition.DataType.UUID_TYPE
 import com.dzikoysk.sqiffy.definition.PropertyData
-import com.dzikoysk.sqiffy.shared.multiline
 
-object MySqlSchemeGenerator : GenericSqlSchemeGenerator() {
+object MySqlSchemeGenerator : AlterableSqlSchemeGenerator(), SqlFunctionGenerator {
 
     override fun String.toQuoted(): String = "`$this`"
 
@@ -36,7 +36,8 @@ object MySqlSchemeGenerator : GenericSqlSchemeGenerator() {
 
     override fun addEnumValues(enum: EnumState, values: List<String>, inUse: List<Pair<String, PropertyData>>): String =
         inUse.joinToString("\n") { (tableName, property) ->
-            multiline("ALTER TABLE ${tableName.toQuoted()} MODIFY COLUMN ${property.name.toQuoted()} ENUM(${enum.values.joinToString(separator = ", ") { "'$it'" }});")
+            val type = requireNotNull(property.enumDefinition).getMappedTypeDefinition()
+            retypeColumn(tableName, property, property, Enums(availableEnums = { mapOf(type to enum) }))
         }
 
     override fun createDataType(property: PropertyData, availableEnums: Enums): String =

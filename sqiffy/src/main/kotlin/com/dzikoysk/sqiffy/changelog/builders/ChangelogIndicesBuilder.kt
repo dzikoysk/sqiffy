@@ -15,12 +15,7 @@ internal class ChangelogIndicesBuilder {
                 when (index.operation) {
                     ADD_INDEX -> {
                         val indexData = index.toData()
-                        checkIfConstraintOrIndexNameAlreadyUsed(index.name)
-
-                        require(
-                            value = state.indices.none { it.columns == indexData.columns },
-                            lazyMessage = { "Table ${state.tableName} already has index with columns ${indexData.columns}" }
-                        )
+                        checkIndexName(index.name)
 
                         require(
                             value = indexData.columns.all { column -> state.properties.any { it.name == column } },

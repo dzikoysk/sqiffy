@@ -34,7 +34,23 @@ See the following sections for more details about each migrator.
 
 ## Sqiffy migrator
 
-Sqiffy migrator is a simple built-in tool that allows you to run a set of required changes to the database.
+`SqiffyMigrator` applies changes in lexicographic order across all tables, enums and functions.
+Each new version must sort after the latest deployed version, even for a newly added table.
+Keep deployed labels unchanged. Supply the complete history, including the recorded version.
+
+Use zero-padded numeric components for new histories, for example `1.0.09` followed by `1.0.10`.
+`SqiffyMigrator` rejects conflicting numeric and lexicographic order such as `1.0.9` and `1.0.10`.
+This check applies only to the migrator that records one version. Liquibase tracks changesets individually.
+If `1.0.9` is already deployed, choose a later label such as `1.1.0` for the next migration.
+
+If you already shipped both conflicting labels with `SqiffyMigrator`, stop writers, back up
+each database and verify which changes actually ran. Older versions could record `1.0.9`
+after applying both labels, or skip `1.0.10` entirely. Reconcile any missing changes before
+updating metadata. Test the corrected history on a fresh database and compare its schema
+with the deployed one. Once they match, deploy the corrected labels and set the `version` row
+in `sqiffy_metadata` to the last verified version in that history. Keep previously deployed
+Liquibase and file migration paths unchanged.
+
 You can also adjust table name used to store data about past migrations and run callbacks before and after each version is applied:
 
 ```kotlin
@@ -96,6 +112,31 @@ val migrator = FileMigrator(
 `checksumPolicy` controls what happens when an already-applied script's content later changes:
 `FAIL` aborts the migration (the safe default), `WARN` logs and continues, `IGNORE` stays silent.
 
+### SQLite foreign keys during file migrations
+
+SQLite can delete or update child rows when `DROP TABLE` triggers foreign key actions. Setting
+`PRAGMA foreign_keys=OFF` inside a transaction has no effect. `FileMigrator` requires the following
+marker on the first line of pending SQLite scripts that drop a table. You can also use it when
+updating both sides of a foreign key in the same script.
+
+```sql
+-- sqiffy: foreign-keys-off
+CREATE TABLE users_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+INSERT INTO users_new (id, name) SELECT id, name FROM users;
+DROP TABLE users;
+ALTER TABLE users_new RENAME TO users;
+```
+
+Sqiffy disables foreign keys before opening the transaction, runs the script and checks all
+foreign keys before committing the script and checksum together. It restores enforcement on
+success and failure. Keep deletes that rely on cascades in a separate, ordinary script.
+Recreate any required indexes and triggers in the rebuild script. If a script has already run on some installations,
+prepend the marker and a newline or replace an existing first line of exactly `-- sqiffy: no-transaction`.
+Sqiffy accepts the old checksum when the rest of the file is unchanged. The two markers cannot
+be combined. Let Sqiffy manage the transaction and connection settings. For older scripts with
+explicit `BEGIN` and `COMMIT`, keep deployed files intact and use a separate reviewed baseline
+for new installations.
+
 ### Migrating from Liquibase
 
 If your database is already managed by Liquibase, the file migrator can adopt it when you opt in by
@@ -115,9 +156,8 @@ The import is **opt-in**: it only runs when `liquibaseChangelogTable` is set (de
 cutover has taken, you can drop the argument again so the migrator stops probing for that table.
 
 ::: tip Notes
-- Multi-statement scripts work on every dialect: PostgreSQL runs the whole body in one go (so
-  dollar-quoted PL/pgSQL functions execute as written), while MySQL/SQLite split each script into
-  individual statements. PostgreSQL-only syntax (dollar quoting, `ALTER TYPE`) is, of course, still PostgreSQL-only.
+- PostgreSQL and SQLite execute an entire script in one call, including PL/pgSQL functions or SQLite trigger bodies.
+  MySQL splits scripts into individual statements.
 - Each script runs inside a transaction by default. For a statement that can't run in one (e.g.
   `CREATE INDEX CONCURRENTLY`), put `-- sqiffy: no-transaction` on its own line in the script and it
   runs in autocommit instead. Such a script isn't atomic, so a mid-script failure leaves partial work:

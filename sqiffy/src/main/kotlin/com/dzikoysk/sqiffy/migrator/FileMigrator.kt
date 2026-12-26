@@ -14,13 +14,30 @@ enum class ChecksumPolicy {
 class MigrationException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
 private const val NON_TRANSACTIONAL_MARKER = "-- sqiffy: no-transaction"
+private const val FOREIGN_KEYS_OFF_MARKER = "-- sqiffy: foreign-keys-off"
 
 private data class Migration(
     val path: String,
     val body: String,
     val checksum: String,
     val transactional: Boolean
-)
+) {
+    val foreignKeysOff = body.substringBefore('\n').trim().equals(FOREIGN_KEYS_OFF_MARKER, ignoreCase = true)
+}
+
+private val sqliteQuotedOrComment = Regex("""--[^\n]*|/\*[\s\S]*?\*/|'[^']*'|"[^"]*"|`[^`]*`|\[[^]]*]""")
+private val sqliteDropTable = Regex("""\bDROP[\s\uFEFF]+TABLE\b""", RegexOption.IGNORE_CASE)
+
+private fun Migration.requiresForeignKeysOff(): Boolean {
+    if (foreignKeysOff && !transactional) {
+        throw MigrationException("$path cannot combine $FOREIGN_KEYS_OFF_MARKER with $NON_TRANSACTIONAL_MARKER")
+    }
+    // DROP TABLE can cascade before a replacement takes its place. PRAGMA foreign_keys is inert inside a transaction.
+    if (!foreignKeysOff && sqliteDropTable.containsMatchIn(body.replace(sqliteQuotedOrComment, " "))) {
+        throw MigrationException("Review DROP TABLE in $path and put $FOREIGN_KEYS_OFF_MARKER on the first line")
+    }
+    return foreignKeysOff
+}
 
 /**
  * Applies plain `.sql` scripts listed by a [changelog index][ChangelogIndex] file, tracking applied
@@ -94,11 +111,19 @@ class FileMigrator(
 
     private fun applyMigration(database: SqiffyDatabase<*>, history: ChangelogHistory, migration: Migration) {
         val jdbi = database.getJdbi()
+        fun executeAndRecord(handle: Handle) {
+            executeBody(database, handle, migration.body)
+            history.record(handle, migration.path, migration.checksum)
+        }
+
+        val foreignKeysOff = database.getDialect() == Dialect.SQLITE && migration.requiresForeignKeysOff()
         try {
-            if (migration.transactional) {
-                jdbi.useTransaction<Exception> {
-                    executeAndRecord(database = database, history = history, handle = it, migration = migration)
+            if (foreignKeysOff) {
+                jdbi.useHandle<Exception> { handle ->
+                    handle.sqliteMigration(block = ::executeAndRecord)
                 }
+            } else if (migration.transactional) {
+                jdbi.useTransaction<Exception>(::executeAndRecord)
             } else {
                 // opted out via the no-transaction marker (e.g. CREATE INDEX CONCURRENTLY): run in autocommit
                 jdbi.useHandle<Exception> {
@@ -106,7 +131,7 @@ class FileMigrator(
                     val previousAutoCommit = connection.autoCommit
                     connection.autoCommit = true
                     try {
-                        executeAndRecord(database = database, history = history, handle = it, migration = migration)
+                        executeAndRecord(it)
                     } finally {
                         connection.autoCommit = previousAutoCommit
                     }
@@ -117,24 +142,24 @@ class FileMigrator(
         }
     }
 
-    private fun executeAndRecord(database: SqiffyDatabase<*>, history: ChangelogHistory, handle: Handle, migration: Migration) {
-        executeBody(database = database, handle = handle, body = migration.body)
-        history.record(handle = handle, path = migration.path, checksum = migration.checksum)
-    }
-
     private fun executeBody(database: SqiffyDatabase<*>, handle: Handle, body: String) {
-        // Postgres runs a whole multi-statement body (incl. dollar-quoted blocks) in one call; other
-        // drivers don't (SQLite would run only the first statement), so split into statements there.
-        if (database.getDialect() == Dialect.POSTGRESQL) {
-            handle.connection.createStatement().use { it.execute(body) }
-        } else {
-            handle.createScript(body).execute()
+        when (database.getDialect()) {
+            Dialect.POSTGRESQL -> handle.connection.createStatement().use { it.execute(body) }
+            // Xerial routes executeUpdate through sqlite3_exec, which understands trigger bodies.
+            Dialect.SQLITE -> handle.connection.createStatement().use { it.executeUpdate(body) }
+            Dialect.MYSQL -> handle.createScript(body).execute()
         }
     }
 
     private fun verifyChecksum(database: SqiffyDatabase<*>, migration: Migration, recordedChecksum: String) {
         if (migration.checksum == recordedChecksum || recordedChecksum.isEmpty()) {
             return
+        }
+
+        // Accept adding the header or replacing the old autocommit header, leaving the SQL byte-for-byte intact.
+        if (database.getDialect() == Dialect.SQLITE && migration.foreignKeysOff) {
+            val sql = migration.body.substringAfter('\n')
+            if (sha256(sql) == recordedChecksum || sha256("$NON_TRANSACTIONAL_MARKER\n$sql") == recordedChecksum) return
         }
 
         val message = "Checksum mismatch for already-applied migration ${migration.path}: " +
