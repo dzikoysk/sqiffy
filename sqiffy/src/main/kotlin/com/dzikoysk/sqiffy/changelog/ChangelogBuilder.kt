@@ -8,21 +8,28 @@ import com.dzikoysk.sqiffy.changelog.builders.VersionedFunctionBuilder
 import com.dzikoysk.sqiffy.changelog.generator.SqlAlterTableGenerator
 import com.dzikoysk.sqiffy.changelog.generator.SqlFunctionGenerator
 import com.dzikoysk.sqiffy.changelog.generator.SqlSchemeGenerator
+import com.dzikoysk.sqiffy.changelog.generator.dialects.MySqlSchemeGenerator
+import com.dzikoysk.sqiffy.changelog.generator.dialects.PostgreSqlSchemeGenerator
 import com.dzikoysk.sqiffy.changelog.generator.dialects.SqliteSchemeGenerator
+import com.dzikoysk.sqiffy.definition.ConstraintData
 import com.dzikoysk.sqiffy.definition.DataType
 import com.dzikoysk.sqiffy.definition.Definition
 import com.dzikoysk.sqiffy.definition.DefinitionVersionData
+import com.dzikoysk.sqiffy.definition.ForeignKey
 import com.dzikoysk.sqiffy.definition.FunctionDefinition
 import com.dzikoysk.sqiffy.definition.FunctionDefinitionData
 import com.dzikoysk.sqiffy.definition.NamingStrategy
 import com.dzikoysk.sqiffy.definition.ParsedDefinition
+import com.dzikoysk.sqiffy.definition.PrimaryKey
 import com.dzikoysk.sqiffy.definition.PropertyData
+import com.dzikoysk.sqiffy.definition.PropertyDefinitionOperation.ADD
 import com.dzikoysk.sqiffy.definition.RuntimeTypeFactory
 import com.dzikoysk.sqiffy.definition.TypeFactory
 import com.dzikoysk.sqiffy.definition.toData
 import com.dzikoysk.sqiffy.definition.toFunctionData
 import com.dzikoysk.sqiffy.definition.toPropertyData
 import java.util.ArrayDeque
+import java.util.TreeMap
 import kotlin.reflect.KClass
 import kotlin.reflect.KProperty
 import kotlin.reflect.full.findAnnotation
@@ -60,9 +67,28 @@ class ChangelogBuilder(
             supplier()
         }
 
-        fun checkNameAvailable(name: String) {
-            check(state.constraints.none { it.name == name }) { "Constraint $name already exists in ${state.tableName}" }
-            check(currentScheme.none { table -> table.indices.any { it.name == name } }) { "Index $name already exists" }
+        fun checkConstraintName(key: ConstraintData) {
+            check(state.constraints.none { it.name == key.name }) { "Constraint ${key.name} already exists in ${state.tableName}" }
+            when (sqlSchemeGenerator) {
+                PostgreSqlSchemeGenerator -> if (key is PrimaryKey) checkIndexName(key.name)
+                MySqlSchemeGenerator -> if (key is ForeignKey) {
+                    check(currentScheme.none { table -> table.constraints.any { it is ForeignKey && it.name.equals(key.name, ignoreCase = true) } }) {
+                        "Foreign key ${key.name} already exists"
+                    }
+                }
+            }
+        }
+
+        fun checkIndexName(name: String) {
+            val tables = if (sqlSchemeGenerator === MySqlSchemeGenerator) listOf(state) else currentScheme
+            val ignoreCase = sqlSchemeGenerator === MySqlSchemeGenerator || sqlSchemeGenerator === SqliteSchemeGenerator
+            check(tables.none { table -> table.indices.any { it.name.equals(name, ignoreCase) } }) { "Index $name already exists" }
+            // PostgreSQL creates an index named after each primary key.
+            if (sqlSchemeGenerator === PostgreSqlSchemeGenerator) {
+                check(tables.none { table -> table.constraints.any { it is PrimaryKey && it.name == name } }) {
+                    "Primary key index $name already exists"
+                }
+            }
         }
     }
 
@@ -91,7 +117,7 @@ class ChangelogBuilder(
         )
 
     fun generateChangeLog(functions: List<FunctionDefinitionData>, tables: List<ParsedDefinition>): Changelog {
-        val propertiesState = mutableMapOf<Version, MutableMap<String, List<PropertyData>>>()
+        val propertiesState = mutableMapOf<Version, Map<String, List<PropertyData>>>()
 
         val tableStates = tables.associateWith {
             require(it.definition.versions.zipWithNext().all { (a, b) -> a.version < b.version }) {
@@ -108,16 +134,14 @@ class ChangelogBuilder(
         }
 
         val sqlite = sqlSchemeGenerator === SqliteSchemeGenerator
-        val schemas = linkedMapOf<Version, SqliteSchema>()
+        val schemas = TreeMap<Version, SqliteSchema>()
         val tableVersions = tables.flatMap { it.definition.versions }
-        val allVersions = tableVersions.mapTo(sortedSetOf()) { it.version }
-        if (sqlite) {
-            // SQLite CHECK constraints also change on versions that only add enum values.
-            tableVersions.flatMap { it.properties }
-                .filter { it.type == DataType.ENUM }
-                .flatMap { it.toPropertyData(typeFactory, namingStrategy).enumDefinition!!.versions }
-                .mapTo(allVersions) { it.version }
-        }
+        // A version can change an inline MySQL enum or SQLite CHECK without changing the table definition.
+        val enumVersions = tableVersions.flatMap { it.properties }
+            .filter { it.operation == ADD && it.type == DataType.ENUM }
+            .flatMap { it.toPropertyData(typeFactory, namingStrategy).enumDefinition!!.versions }
+            .mapTo(mutableSetOf()) { it.version }
+        val allVersions = (tableVersions.map { it.version } + enumVersions).toSortedSet()
 
         val changelogEnumBuilder = ChangelogEnumBuilder(
             sqlSchemeGenerator = sqlSchemeGenerator,
@@ -128,6 +152,12 @@ class ChangelogBuilder(
         val currentScheme = mutableListOf<TableAnalysisState>()
 
         for (version in allVersions) {
+            // Enum changes run before this version's table operations. Use the names and columns that exist then.
+            if (version in enumVersions) {
+                propertiesState[version] = currentScheme.associate { state ->
+                    state.tableName to state.properties.filter { it.type == DataType.ENUM }
+                }
+            }
             val changes = mutableListOf<Change>()
             val currentEnums = Enums(
                 availableEnums = { changelogEnumBuilder.enumStates[version].orEmpty() },
@@ -149,7 +179,6 @@ class ChangelogBuilder(
 
                 propertiesBuilder.generateProperties(context, namingStrategy)
                 contexts.add(context)
-                propertiesState.getOrPut(version) { mutableMapOf() }[state.tableName] = state.properties.toList()
 
                 if (state.properties.count { it.type == DataType.SERIAL } > 1) {
                     throw IllegalStateException("Table '${state.tableName}' has more than one SERIAL column")
@@ -161,7 +190,7 @@ class ChangelogBuilder(
             if (sqlite) {
                 val snapshot = sqliteSchema(currentScheme, version)
                 val versions = contexts.associate { it.state.source to it.changeToApply }
-                changes.addAll(snapshot.changesFrom(schemas.values.lastOrNull().orEmpty(), versions))
+                changes.addAll(snapshot.changesFrom(schemas.lowerEntry(version)?.value.orEmpty(), versions))
                 schemas[version] = snapshot
             }
             schemeChanges.add(SchemeChange(version, changes))

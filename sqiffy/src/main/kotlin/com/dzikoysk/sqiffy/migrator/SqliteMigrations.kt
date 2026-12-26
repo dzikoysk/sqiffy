@@ -3,8 +3,8 @@ package com.dzikoysk.sqiffy.migrator
 import com.dzikoysk.sqiffy.SqiffyLogger
 import com.dzikoysk.sqiffy.changelog.Change
 import com.dzikoysk.sqiffy.changelog.Changelog
-import com.dzikoysk.sqiffy.changelog.INVALID_VIEW_COUNT
 import com.dzikoysk.sqiffy.changelog.SqliteSchema
+import com.dzikoysk.sqiffy.changelog.dependencyCheck
 import com.dzikoysk.sqiffy.dialect.SqliteDatabase
 import java.sql.Connection
 import org.jdbi.v3.core.Handle
@@ -75,8 +75,8 @@ internal fun Handle.applySqliteChanges(
         logger.log(Level.DEBUG, change.query)
         execute(change.query)
     }
-    check(select(INVALID_VIEW_COUNT).mapTo(Int::class.java).one() == 0) { "Invalid SQLite view after migration" }
     dependencies.forEach { sql -> connection.createStatement().use { it.execute(sql) } }
+    schema.dependencyCheck().forEach { execute(it) }
 }
 
 /** Rebuild the recorded version of a legacy Sqiffy-managed SQLite file after checking its columns. */
@@ -89,8 +89,8 @@ fun SqliteDatabase.repairSchema(changeLog: Changelog, metadataTable: SqiffyMetad
             }
             val schema = plan.schemaAt(version)
             val repairs = schema.values.flatMap { table ->
-                val columns = transaction.select("SELECT name FROM pragma_table_xinfo(?)", table.name).mapTo(String::class.java).list()
-                check(columns.toSet() == table.columns.keys) { "Unexpected columns in ${table.name}, refusing to rebuild" }
+                val columns = transaction.select("SELECT name FROM pragma_table_xinfo(?) ORDER BY cid", table.name).mapTo(String::class.java).list()
+                check(columns == table.columns.keys.toList()) { "Unexpected columns in ${table.name}, refusing to rebuild" }
                 val unique = transaction.select("SELECT name FROM pragma_index_list(?, 'main') WHERE origin='u'", table.name)
                 check(unique.mapTo(String::class.java).firstOrNull() == null) {
                     "Cannot repair ${table.name} without losing an inline UNIQUE constraint"

@@ -33,6 +33,7 @@ internal class ChangelogHistory(
             .slice(metadataTable.value)
             .where { metadataTable.key eq VERSION_KEY }
             .toList { it[metadataTable.value] }
+            .distinct()
         check(versions.size <= 1) { "Multiple versions recorded in ${metadataTable.getName()}" }
         return versions.firstOrNull()
     }

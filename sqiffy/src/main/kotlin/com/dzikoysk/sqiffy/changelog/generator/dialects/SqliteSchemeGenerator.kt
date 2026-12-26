@@ -28,7 +28,8 @@ object SqliteSchemeGenerator : GenericSqlSchemeGenerator() {
     override fun createDataType(property: PropertyData, availableEnums: Enums): String =
         when (property.type) {
             SERIAL, BIGSERIAL -> "INTEGER PRIMARY KEY AUTOINCREMENT"
-            UUID_TYPE, ENUM, DATE, DATETIME, TIMESTAMP -> "TEXT"
+            UUID_TYPE -> "TEXT COLLATE NOCASE"
+            ENUM, DATE, DATETIME, TIMESTAMP -> "TEXT"
             BINARY -> "BLOB"
             DOUBLE -> "REAL"
             DECIMAL, NUMERIC -> "TEXT COLLATE sqiffy_decimal"
@@ -68,13 +69,18 @@ object SqliteSchemeGenerator : GenericSqlSchemeGenerator() {
                 }
                 "$column = ${property.type.sqliteTimeFunction()}($column)"
             }
-            CHAR, VARCHAR -> "length($column) <= ${property.details!!.toInt()}"
-            UUID_TYPE -> "length($column) = 36 AND $column GLOB '????????-????-????-????-????????????' " +
-                "AND length(replace($column, '-', '')) = 32 AND $column NOT GLOB '*[^0-9a-fA-F-]*'"
-            ENUM -> {
+            CHAR -> "typeof($column) = 'text' AND length($column) = 1 AND unicode($column) <= 65535 AND instr($column, char(0)) = 0"
+            VARCHAR -> {
+                val size = requireNotNull(property.details?.toIntOrNull()) { "Missing or invalid varchar size for '${property.name}'" }
+                require(size > 0) { "Invalid varchar size for '${property.name}'" }
+                "typeof($column) = 'text' AND length($column) <= $size AND instr($column, char(0)) = 0"
+            }
+            UUID_TYPE -> "typeof($column) = 'text' AND length($column) = 36 AND $column GLOB '????????-????-????-????-????????????' " +
+                "AND length(replace($column, '-', '')) = 32 AND $column NOT GLOB '*[^0-9a-fA-F-]*' AND instr($column, char(0)) = 0"
+            ENUM -> if (property.enumDefinition?.raw == true) null else {
                 val definition = requireNotNull(property.enumDefinition)
-                val values = availableEnums.getEnum(definition.getMappedTypeDefinition())?.values
-                    ?: error("No values for enum ${definition.name} in this version")
+                val values = availableEnums.getEnum(definition.getMappedTypeDefinition())?.values.orEmpty()
+                require(values.isNotEmpty()) { "No values for enum ${definition.name} in this version" }
                 "$column IN (${values.joinToString { it.literal() }})"
             }
             else -> null

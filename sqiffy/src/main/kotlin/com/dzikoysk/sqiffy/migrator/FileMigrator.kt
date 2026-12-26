@@ -156,10 +156,10 @@ class FileMigrator(
             return
         }
 
-        // A released file may still be pending on another installation. Only the leading marker may be added.
-        if (database.getDialect() == Dialect.SQLITE && migration.foreignKeysOff &&
-            sha256(migration.body.substringAfter('\n')) == recordedChecksum) {
-            return
+        // Accept adding the header or replacing the old autocommit header, leaving the SQL byte-for-byte intact.
+        if (database.getDialect() == Dialect.SQLITE && migration.foreignKeysOff) {
+            val sql = migration.body.substringAfter('\n')
+            if (sha256(sql) == recordedChecksum || sha256("$NON_TRANSACTIONAL_MARKER\n$sql") == recordedChecksum) return
         }
 
         val message = "Checksum mismatch for already-applied migration ${migration.path}: " +

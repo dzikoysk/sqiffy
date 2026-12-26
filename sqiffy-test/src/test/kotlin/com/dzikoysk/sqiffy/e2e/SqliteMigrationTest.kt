@@ -3,7 +3,6 @@ package com.dzikoysk.sqiffy.e2e
 import com.dzikoysk.sqiffy.SqiffyDatabase
 import com.dzikoysk.sqiffy.changelog.Changelog
 import com.dzikoysk.sqiffy.changelog.ChangelogBuilder
-import com.dzikoysk.sqiffy.changelog.SchemeChange
 import com.dzikoysk.sqiffy.changelog.generator.dialects.SqliteSchemeGenerator
 import com.dzikoysk.sqiffy.changelog.table
 import com.dzikoysk.sqiffy.definition.*
@@ -13,12 +12,14 @@ import com.dzikoysk.sqiffy.migrator.LiquibaseMigrator
 import com.dzikoysk.sqiffy.migrator.SqiffyMetadataTable
 import com.dzikoysk.sqiffy.migrator.SqiffyMigrator
 import com.dzikoysk.sqiffy.migrator.repairSchema
+import com.dzikoysk.sqiffy.processor.generators.LiquibaseGenerator
 import com.dzikoysk.sqiffy.shared.createHikariDataSource
 import com.dzikoysk.sqiffy.shared.createSQLiteDataSource
 import com.dzikoysk.sqiffy.shared.createTestDatabaseFile
 import com.zaxxer.hikari.HikariDataSource
 import java.nio.file.Path
 import java.time.Instant
+import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 import kotlin.reflect.KClass
 import liquibase.Scope
@@ -54,23 +55,6 @@ internal object GuildMembershipDefinition
 internal class SqliteMigrationTest {
     private val tables = listOf(UserDefinition::class, GuildDefinition::class)
     private val uuid = "00000000-0000-0000-0000-000000000001"
-
-    private fun SqiffyDatabase<*>.sql(vararg statements: String) {
-        getJdbi().useHandle<Exception> { handle ->
-            statements.forEach { handle.execute(it) }
-        }
-    }
-
-    private fun changelog(vararg versions: DefinitionVersion): Changelog =
-        ChangelogBuilder(SqliteSchemeGenerator, NamingStrategy.RAW).generateChangeLog(emptyList(), listOf(table("Test", *versions)))
-
-    private fun SqliteDatabase.applyLiquibaseVersion(changes: Changelog, version: String) {
-        val plan = requireNotNull(changes.sqlitePlan)
-        val change = changes.getAllChanges().single { it.version == version }
-        getJdbi().useTransaction<Exception> { tx ->
-            plan.liquibaseStatements(change).forEach { tx.execute(it) }
-        }
-    }
 
     private fun assertMigrationPragmas(pool: HikariDataSource) {
         // Inspect the single pooled connection before another Jdbi checkout can re-enable foreign keys.
@@ -181,11 +165,6 @@ internal class SqliteMigrationTest {
 
     @Test
     fun `should keep separate enum histories for columns using the same Kotlin type`() {
-        @EnumDefinition(name = "staff_role", mappedTo = "com.dzikoysk.sqiffy.api.Role", value = [
-            EnumVersion(version = "1.0.0", values = ["ADMIN", "USER", "MODERATOR", "SPECTATOR"])
-        ])
-        class StaffRoleDefinition
-
         fun roles(name: String, definition: KClass<*>): ParsedDefinition {
             val role = Property(name = "role", type = DataType.ENUM, enumDefinition = definition)
             return table(name, DefinitionVersion(version = "1.0.0", name = name, properties = arrayOf(role)))
@@ -195,10 +174,10 @@ internal class SqliteMigrationTest {
             version = "1.0.0", name = "both_roles",
             properties = arrayOf(
                 Property(name = "member", type = DataType.ENUM, enumDefinition = RoleDefinition::class),
-                Property(name = "staff", type = DataType.ENUM, enumDefinition = StaffRoleDefinition::class)
+                Property(name = "staff", type = DataType.ENUM, enumDefinition = staffRoleDefinition())
             )
         )
-        val tables = listOf(roles("staff", StaffRoleDefinition::class), roles("members", RoleDefinition::class), table("Both", both))
+        val tables = listOf(roles("staff", staffRoleDefinition()), roles("members", RoleDefinition::class), table("Both", both))
         val changes = ChangelogBuilder(SqliteSchemeGenerator, NamingStrategy.RAW).generateChangeLog(emptyList(), tables)
         SqliteDatabase.createSqliteDatabase(dataSource = createSQLiteDataSource()).use { db ->
             db.applyLiquibaseVersion(changes, "1.0.0")
@@ -212,60 +191,24 @@ internal class SqliteMigrationTest {
         }
     }
 
-    private fun items(vararg indices: Index) =
-        DefinitionVersion(
-            version = "1", name = "items", indices = arrayOf(*indices),
-            properties = arrayOf(Property(name = "id", type = DataType.INT), Property(name = "title", type = DataType.TEXT))
-        )
+    @RawEnum("kind")
+    private enum class InitialKind { APPLE }
 
-    private fun removeTitle(vararg indices: Index) =
-        DefinitionVersion(
-            version = "2", indices = arrayOf(*indices),
-            properties = arrayOf(Property(operation = PropertyDefinitionOperation.REMOVE, name = "title"))
-        )
+    @RawEnum("kind")
+    private enum class ExtendedKind { APPLE, PEAR }
 
     @Test
-    fun `should keep rowids used by external content search during a rebuild`() {
-        val change = DefinitionVersion(version = "2", properties = arrayOf(
-            Property(operation = PropertyDefinitionOperation.RETYPE, name = "id", type = DataType.LONG)
+    fun `should keep raw enum schema stable when adding a constant`() {
+        fun changes(type: KClass<*>) = changelog(DefinitionVersion(
+            version = "1", name = "items",
+            properties = arrayOf(Property(name = "kind", type = DataType.ENUM, enumDefinition = type))
         ))
-        testUpgrade(items(), change) { db, upgrade ->
-            db.sql(
-                "INSERT INTO items VALUES (1, 'Junk'), (2, 'Apple'), (3, 'Pear')",
-                "DELETE FROM items WHERE id=1",
-                "CREATE VIRTUAL TABLE search USING fts5(title, content='items', content_rowid='rowid')",
-                "INSERT INTO search(search) VALUES ('rebuild')"
-            )
-            upgrade()
-            assertThat(db.rawQuery("SELECT title FROM search WHERE search MATCH 'Apple'") { it.getString(1) }).containsExactly("Apple")
-        }
-    }
-
-    @Test
-    fun `should refuse to change row identities when promoting a column to serial`() {
-        val change = DefinitionVersion(version = "2", properties = arrayOf(
-            Property(operation = PropertyDefinitionOperation.RETYPE, name = "id", type = DataType.SERIAL)
-        ))
-        testUpgrade(items(), change) { db, upgrade ->
-            db.sql("INSERT INTO items VALUES (2, 'Apple'), (1, 'Pear')")
-            assertThatThrownBy { upgrade() }.hasMessageContaining("rowids")
-            assertThat(db.rawQuery("SELECT title FROM items WHERE rowid=1") { it.getString(1) }).containsExactly("Apple")
-            db.sql("UPDATE items SET id=rowid")
-            upgrade()
-            db.sql("INSERT INTO items(title) VALUES ('Kiwi')")
-            assertThat(db.rawQuery("SELECT id FROM items WHERE title='Kiwi'") { it.getInt(1) }).containsExactly(3)
-        }
-    }
-
-    @Test
-    fun `should distinguish a user column named rowid from the implicit rowid`() {
-        val first = DefinitionVersion(version = "1", name = "items", properties = arrayOf(
-            Property(name = "RowID", type = DataType.TEXT), Property(name = "title", type = DataType.TEXT)
-        ))
-        testUpgrade(first, removeTitle()) { db, upgrade ->
-            db.sql("INSERT INTO items (_rowid_, RowID, title) VALUES (10, 'custom', 'old')")
-            upgrade()
-            assertThat(db.rawQuery("SELECT _rowid_, RowID FROM items") { it.getInt(1) to it.getString(2) }).containsExactly(10 to "custom")
+        SqliteDatabase.createSqliteDatabase(dataSource = createSQLiteDataSource()).use { db ->
+            db.runMigrations(SqiffyMigrator(changes(InitialKind::class)))
+            db.sql("INSERT INTO items VALUES ('APPLE')")
+            assertThat(db.runMigrations(SqiffyMigrator(changes(ExtendedKind::class)))).isEmpty()
+            db.sql("INSERT INTO items VALUES ('PEAR')")
+            assertThat(db.rawQuery("SELECT kind FROM items") { it.getString(1) }).containsExactly("APPLE", "PEAR")
         }
     }
 
@@ -441,6 +384,30 @@ internal class SqliteMigrationTest {
     }
 
     @Test
+    fun `should accept repeated metadata values but reject conflicting versions`() {
+        SqliteDatabase.createSqliteDatabase(dataSource = createSQLiteDataSource()).use { db ->
+            db.runMigrations(SqiffyMigrator(changelog(items())))
+            db.sql("INSERT INTO sqiffy_metadata VALUES ('version', '1')")
+            val upgrade = SqiffyMigrator(changelog(items(), removeTitle()))
+            assertThat(db.runMigrations(upgrade)).containsExactly("2")
+            assertThat(db.runMigrations(upgrade)).isEmpty()
+            db.sql("INSERT INTO sqiffy_metadata VALUES ('version', '1')")
+            assertThatThrownBy { db.runMigrations(upgrade) }.hasMessageContaining("Multiple versions")
+        }
+    }
+
+    @Test
+    fun `should skip enum changes after converting a column to text`() {
+        val role = Property(name = "role", type = DataType.ENUM, enumDefinition = RoleDefinition::class)
+        val first = DefinitionVersion(version = "1.0.0", name = "items", properties = arrayOf(role))
+        val retype = DefinitionVersion(version = "1.0.0a", properties = arrayOf(
+            Property(operation = PropertyDefinitionOperation.RETYPE, name = "role", type = DataType.TEXT)
+        ))
+        val changes = changelog(first, retype)
+        assertThat(changes.getAllChanges().single { it.version == "1.0.1" }.changes).isEmpty()
+    }
+
+    @Test
     fun `should reject an unknown recorded version before migration or repair`() {
         val current = SqiffyMigrator(changelog(createItems, addTitle))
         val older = changelog(createItems)
@@ -582,13 +549,13 @@ internal class SqliteMigrationTest {
         val pool = createSQLiteDataSource()
         SqliteDatabase.createSqliteDatabase(dataSource = pool).use { db ->
             val changes = db.generateChangeLog(tables)
-            val plan = requireNotNull(changes.sqlitePlan)
-            fun migrate(file: String, versions: List<SchemeChange>) {
-                val script = versions.joinToString("\n") { version ->
-                    "--changeset sqiffy:${version.version} splitStatements:true\n" +
-                        plan.liquibaseStatements(version).joinToString(";\n", postfix = ";")
-                }
-                directory.resolve(file).writeText("--liquibase formatted sql\n$script\n")
+            LiquibaseGenerator { path, content ->
+                val file = directory.resolve(path)
+                file.parent.createDirectories()
+                file.writeText(content)
+            }.generateLiquibaseChangeLog("sqiffy", changes)
+
+            fun migrate(file: String) {
                 DirectoryResourceAccessor(directory).use { resources ->
                     Scope.child(Scope.Attr.resourceAccessor.name, resources) {
                         db.runMigrations(LiquibaseMigrator(file))
@@ -596,13 +563,12 @@ internal class SqliteMigrationTest {
                 }
             }
 
-            val versions = changes.getAllChanges().filter { it.changes.isNotEmpty() }
-            migrate("initial.sql", versions.take(1))
+            migrate("liquibase/1.0.0/0001-schema.sql")
             db.sql(
                 "INSERT INTO users (id, uuid, name) VALUES (10, '$uuid', 'Ada')",
                 "INSERT INTO guilds (name, owner, created_at) VALUES ('g', 10, '2026-01-01T00:00')"
             )
-            migrate("upgrade.sql", versions.drop(1))
+            migrate("liquibase/changelog-master.xml")
             assertMigrationPragmas(pool)
             assertThat(db.rawQuery("SELECT users.name FROM users JOIN guilds ON guilds.owner=users.id") { it.getString(1) })
                 .containsExactly("Ada")
@@ -719,6 +685,8 @@ internal class SqliteMigrationTest {
             Property(operation = PropertyDefinitionOperation.REMOVE, name = "title"),
             Property(operation = PropertyDefinitionOperation.RENAME, name = "id", rename = "title")
         ))
+        val indexed = items(Index(type = IndexType.UNIQUE_INDEX, name = "uq_title", columns = arrayOf("title")))
+        assertThatThrownBy { changelog(indexed, second) }.hasMessageContaining("uq_title").hasMessageContaining("title")
         testUpgrade(first, second) { db, upgrade ->
             db.sql("INSERT INTO items VALUES (42, 'old')", "CREATE VIEW old_titles AS SELECT title FROM items")
             assertThatThrownBy { upgrade() }.hasMessageContaining("CHECK")
@@ -726,19 +694,6 @@ internal class SqliteMigrationTest {
             upgrade()
             assertThat(db.rawQuery("SELECT title FROM items") { it.getInt(1) }).containsExactly(42)
             assertThat(db.rawQuery("SELECT * FROM ids") { it.getInt(1) }).containsExactly(42)
-        }
-    }
-
-    private fun testUpgrade(first: DefinitionVersion, second: DefinitionVersion, test: (SqliteDatabase, () -> Unit) -> Unit) {
-        val changes = changelog(first, second)
-        for (liquibase in listOf(false, true)) {
-            SqliteDatabase.createSqliteDatabase(dataSource = createSQLiteDataSource()).use { db ->
-                db.runMigrations(SqiffyMigrator(changelog(first)))
-                test(db) {
-                    if (liquibase) db.applyLiquibaseVersion(changes, "2")
-                    else db.runMigrations(SqiffyMigrator(changes))
-                }
-            }
         }
     }
 
@@ -883,16 +838,48 @@ internal class SqliteMigrationTest {
 
     @Test
     fun `should accept only the new foreign keys header on already applied scripts`() {
-        SqliteDatabase.createSqliteDatabase(dataSource = createSQLiteDataSource()).use { db ->
-            fun run(body: String): List<String> {
-                val files = mapOf("index" to "pending.sql", "pending.sql" to body)
-                return db.runMigrations(FileMigrator("index", resourceLoader = files::get))
+        for (header in listOf("", "-- sqiffy: no-transaction\n")) {
+            SqliteDatabase.createSqliteDatabase(dataSource = createSQLiteDataSource()).use { db ->
+                fun run(body: String): List<String> {
+                    val files = mapOf("index" to "pending.sql", "pending.sql" to body)
+                    return db.runMigrations(FileMigrator("index", resourceLoader = files::get))
+                }
+                val script = "CREATE TABLE items (id INT);"
+                val marked = "-- sqiffy: foreign-keys-off\n$script"
+                assertThat(run("$header$script")).containsExactly("pending.sql")
+                assertThat(run(marked)).isEmpty()
+                assertThatThrownBy { run("$marked\nDELETE FROM items") }.hasMessageContaining("Checksum mismatch")
             }
-            val script = "CREATE TABLE items (id INT);"
-            val marked = "-- sqiffy: foreign-keys-off\n$script"
-            assertThat(run(script)).containsExactly("pending.sql")
-            assertThat(run(marked)).isEmpty()
-            assertThatThrownBy { run("$marked\nDELETE FROM items") }.hasMessageContaining("Checksum mismatch")
+        }
+    }
+
+    @Test
+    fun `should convert binary UUIDs to text during a rebuild`() {
+        val first = DefinitionVersion(version = "1", name = "items", properties = arrayOf(Property(name = "id", type = DataType.BINARY)))
+        val second = DefinitionVersion(version = "2", properties = arrayOf(
+            Property(operation = PropertyDefinitionOperation.RETYPE, name = "id", type = DataType.UUID_TYPE)
+        ))
+        testUpgrade(first, second) { db, upgrade ->
+            db.sql("INSERT INTO items VALUES (CAST('$uuid' AS BLOB))")
+            upgrade()
+            assertThat(db.rawQuery("SELECT typeof(id) FROM items WHERE id='$uuid'") { it.getString(1) }).containsExactly("text")
+        }
+    }
+
+    @Test
+    fun `should reject text that cannot round trip as a Kotlin Char`() {
+        val char = DefinitionVersion(version = "2", properties = arrayOf(
+            Property(operation = PropertyDefinitionOperation.RETYPE, name = "title", type = DataType.CHAR, details = "1")
+        ))
+        testUpgrade(items(), char) { db, upgrade ->
+            db.sql("INSERT INTO items VALUES (1,'')")
+            assertThatThrownBy { upgrade() }.hasMessageContaining("CHECK")
+            db.sql("UPDATE items SET title='é'")
+            upgrade()
+            for (value in listOf("''", "'ab'", "char(128512)", "'a' || char(0)")) {
+                assertThatThrownBy { db.sql("UPDATE items SET title=$value") }.hasMessageContaining("CHECK")
+            }
+            assertThat(db.rawQuery("SELECT title FROM items") { it.getString(1) }).containsExactly("é")
         }
     }
 

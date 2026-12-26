@@ -4,6 +4,7 @@ import com.dzikoysk.sqiffy.changelog.Change
 import com.dzikoysk.sqiffy.changelog.EnumState
 import com.dzikoysk.sqiffy.changelog.Version
 import com.dzikoysk.sqiffy.changelog.generator.SqlSchemeGenerator
+import com.dzikoysk.sqiffy.changelog.generator.dialects.MySqlSchemeGenerator
 import com.dzikoysk.sqiffy.definition.DataType
 import com.dzikoysk.sqiffy.definition.EnumDefinitionData
 import com.dzikoysk.sqiffy.definition.EnumOperation.ADD_VALUES
@@ -79,20 +80,14 @@ class ChangelogEnumBuilder(
                         }
                     }
                     enumVersion.operation == ADD_VALUES -> {
-                        val addEnumQuery = sqlSchemeGenerator.addEnumValues(
-                            enum = currentState,
-                            values = enumVersion.values.toList(),
-                            inUse = propertiesState[enumVersion.version]
-                                ?.flatMap { (table, properties) -> properties.map { table to it } }
-                                ?.filter { (_, property) -> property.type == DataType.ENUM && property.enumDefinition!!.mappedTo == enumData.mappedTo }
-                                ?: emptyList()
-                        )
-
-                        if (addEnumQuery != null) {
-                            currentChangelog.add(Change(
-                                description = "add-enum-values-${enumData.name}",
-                                query = addEnumQuery
-                            ))
+                        val inUse = propertiesState[enumVersion.version].orEmpty()
+                            .flatMap { (table, properties) -> properties.map { table to it } }
+                            .filter { (_, property) -> property.type == DataType.ENUM && property.enumDefinition?.mappedTo == enumData.mappedTo }
+                        // MySQL modifies each column separately. JDBC need not allow multi-statement queries.
+                        val batches = if (sqlSchemeGenerator === MySqlSchemeGenerator) inUse.map { listOf(it) } else listOf(inUse)
+                        for (columns in batches) {
+                            val query = sqlSchemeGenerator.addEnumValues(currentState, enumVersion.values, columns) ?: continue
+                            currentChangelog.add(Change("add-enum-values-${enumData.name}", query))
                         }
                     }
                     else -> throw IllegalStateException("Unsupported operation ${enumVersion.operation}")

@@ -4,7 +4,15 @@ import com.dzikoysk.sqiffy.changelog.Changelog
 import com.dzikoysk.sqiffy.processor.SqiffySymbolProcessorProvider.KspContext
 import com.google.devtools.ksp.processing.Dependencies
 
-class LiquibaseGenerator(private val context: KspContext) {
+class LiquibaseGenerator(private val createFile: (path: String, content: String) -> Unit) {
+
+    constructor(context: KspContext) : this({ path, content ->
+        context.codeGenerator.createNewFileByPath(
+            dependencies = Dependencies(aggregating = true),
+            path = path.substringBeforeLast("."),
+            extensionName = path.substringAfterLast(".")
+        ).writer().use { it.write(content) }
+    })
 
     fun generateLiquibaseChangeLog(
         projectName: String,
@@ -12,18 +20,17 @@ class LiquibaseGenerator(private val context: KspContext) {
     ) {
         val versions = changeLog.getAllChanges().filter { it.changes.isNotEmpty() }
         createFile(
-            path = "liquibase/changelog-master.xml",
-            content =
-                """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <databaseChangeLog
-                        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
-                        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-                        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
-                        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
-                            ${versions.joinToString(separator = " ") { """<includeAll path="liquibase/${it.version}" />""" }}
-                </databaseChangeLog>
-                """.trimIndent()
+            "liquibase/changelog-master.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <databaseChangeLog
+                    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                    https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+                        ${versions.joinToString(separator = " ") { """<includeAll path="liquibase/${it.version}" />""" }}
+            </databaseChangeLog>
+            """.trimIndent()
         )
 
         val sqlite = changeLog.sqlitePlan
@@ -31,8 +38,8 @@ class LiquibaseGenerator(private val context: KspContext) {
             if (sqlite != null) {
                 val statements = sqlite.liquibaseStatements(schemaChange).joinToString(";\n")
                 createFile(
-                    path = "liquibase/${schemaChange.version}/0001-schema.sql",
-                    content = """
+                    "liquibase/${schemaChange.version}/0001-schema.sql",
+                    """
                         --liquibase formatted sql
                         --changeset $projectName:${schemaChange.version} splitStatements:true
                         %s;
@@ -44,8 +51,8 @@ class LiquibaseGenerator(private val context: KspContext) {
             schemaChange.changes.forEachIndexed { index, change ->
                 val currentId = index + 1
                 createFile(
-                    path = "liquibase/${schemaChange.version}/${"%04d".format(currentId)}-${change.description}.sql",
-                    content = """
+                    "liquibase/${schemaChange.version}/${"%04d".format(currentId)}-${change.description}.sql",
+                    """
                         --liquibase formatted sql
                         --validCheckSum: 1:ANY
                         --changeset $projectName:$currentId splitStatements:false endDelimiter:;
@@ -54,20 +61,6 @@ class LiquibaseGenerator(private val context: KspContext) {
                 )
             }
         }
-    }
-
-    private fun createFile(path: String, content: String) {
-        context.codeGenerator
-            .createNewFileByPath(
-                dependencies = Dependencies(aggregating = true),
-                path = path.substringBeforeLast("."),
-                extensionName = path.substringAfterLast(".")
-            )
-            .use { output ->
-                output.writer().use {
-                    it.write(content)
-                }
-            }
     }
 
 }

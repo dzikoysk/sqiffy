@@ -27,7 +27,7 @@ internal class ChangelogConstraintsBuilder {
             }
 
             val key = constraint.toData(typeFactory)
-            checkNameAvailable(name)
+            checkConstraintName(key)
             when (key) {
                 is PrimaryKey -> {
                     val columns = key.on.map { column ->

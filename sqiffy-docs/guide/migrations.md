@@ -34,10 +34,22 @@ See the following sections for more details about each migrator.
 
 ## Sqiffy migrator
 
-`SqiffyMigrator` applies generated changes in lexicographic version order. Declare each table's
-versions in that order, with no duplicates. For new histories, zero-pad numeric components,
-for example `1.0.09` followed by `1.0.10`. Keep deployed version labels unchanged. Sqiffy rejects
-out-of-order declarations that older releases could silently skip.
+`SqiffyMigrator` applies changes in lexicographic order across all tables, enums and functions.
+Each new version must sort after the latest deployed version, even for a newly added table.
+Keep deployed labels unchanged. Supply the complete history, including the recorded version.
+
+Use zero-padded numeric components for new histories, for example `1.0.09` followed by `1.0.10`.
+`SqiffyMigrator` rejects conflicting numeric and lexicographic order such as `1.0.9` and `1.0.10`.
+This check applies only to the migrator that records one version. Liquibase tracks changesets individually.
+If `1.0.9` is already deployed, choose a later label such as `1.1.0` for the next migration.
+
+If you already shipped both conflicting labels with `SqiffyMigrator`, stop writers, back up
+each database and verify which changes actually ran. Older versions could record `1.0.9`
+after applying both labels, or skip `1.0.10` entirely. Reconcile any missing changes before
+updating metadata. Test the corrected history on a fresh database and compare its schema
+with the deployed one. Once they match, deploy the corrected labels and set the `version` row
+in `sqiffy_metadata` to the last verified version in that history. Keep previously deployed
+Liquibase and file migration paths unchanged.
 
 You can also adjust table name used to store data about past migrations and run callbacks before and after each version is applied:
 
@@ -119,9 +131,11 @@ Sqiffy disables foreign keys before opening the transaction, runs the script and
 foreign keys before committing the script and checksum together. It restores enforcement on
 success and failure. Keep deletes that rely on cascades in a separate, ordinary script.
 Recreate any required indexes and triggers in the rebuild script. If a script has already run on some installations,
-prepend only the marker and a newline. Sqiffy accepts the old checksum when the rest of the file is unchanged.
-The marker cannot be combined with `-- sqiffy: no-transaction`. Let Sqiffy manage
-the transaction and connection settings.
+prepend the marker and a newline or replace an existing first line of exactly `-- sqiffy: no-transaction`.
+Sqiffy accepts the old checksum when the rest of the file is unchanged. The two markers cannot
+be combined. Let Sqiffy manage the transaction and connection settings. For older scripts with
+explicit `BEGIN` and `COMMIT`, keep deployed files intact and use a separate reviewed baseline
+for new installations.
 
 ### Migrating from Liquibase
 

@@ -6,6 +6,7 @@ import com.dzikoysk.sqiffy.changelog.Version
 import com.dzikoysk.sqiffy.dialect.Dialect
 import com.dzikoysk.sqiffy.dsl.Column
 import com.dzikoysk.sqiffy.dsl.Table
+import java.math.BigInteger
 import org.jdbi.v3.core.Handle
 import org.slf4j.event.Level
 
@@ -31,6 +32,24 @@ class SqiffyMigrator(
     private val versionCallbacks: VersionCallbacks = VersionCallbacks(),
 ) : Migrator<List<Version>> {
 
+    private val allChanges = changeLog.getAllChanges()
+
+    init {
+        // Preserve the deployed lexical order, but catch e.g. 1.0.10 before 1.0.9 across different tables.
+        val numbers = Regex("[0-9]+")
+        val previous = mutableMapOf<String, Pair<Version, BigInteger>>()
+        for ((version) in allChanges) {
+            for (part in numbers.findAll(version)) {
+                val prefix = version.substring(0, part.range.first)
+                val number = part.value.toBigInteger()
+                val earlier = previous.put(prefix, version to number) ?: continue
+                require(earlier.second <= number) {
+                    "Conflicting lexicographic and numeric version order: '${earlier.first}' before '$version'. Zero-pad numeric components."
+                }
+            }
+        }
+    }
+
     override fun runMigrations(database: SqiffyDatabase<*>): List<Version> {
         require((changeLog.sqlitePlan != null) == (database.getDialect() == Dialect.SQLITE)) {
             "Generate the changelog for the target database dialect"
@@ -42,15 +61,14 @@ class SqiffyMigrator(
             val currentVersion = history.currentVersion(transaction)
             database.logger.log(Level.INFO, "Current version of database scheme: $currentVersion")
 
-            val allChanges = changeLog.getAllChanges()
-
-            var previous = currentVersion?.let { version ->
-                changeLog.sqlitePlan?.schemaAt(version)?.also { transaction.verifySchema(it) }
-            }
-            val changesToApply = when (currentVersion) {
-                null -> allChanges
-                else -> allChanges.dropWhile { it.version != currentVersion }.drop(1)
-            }
+            val currentIndex = currentVersion?.let { version ->
+                allChanges.indexOfFirst { it.version == version }.also {
+                    check(it >= 0) { "Recorded version '$version' is missing from this changelog. Supply the complete migration history." }
+                }
+            } ?: -1
+            var previous = currentVersion?.let { changeLog.sqlitePlan?.schemaAt(it) }
+            previous?.let { transaction.verifySchema(it) }
+            val changesToApply = allChanges.drop(currentIndex + 1)
 
             if (changesToApply.isEmpty()) {
                 database.logger.log(Level.INFO, "Database scheme is up to date")

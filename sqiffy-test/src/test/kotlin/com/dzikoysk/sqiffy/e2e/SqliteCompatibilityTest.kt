@@ -59,6 +59,7 @@ internal class SqliteCompatibilityTest {
             "jdbc:mysql+srv://cluster/db" to Dialect.MYSQL,
             "jdbc:log4jdbc:postgresql://localhost/db" to Dialect.POSTGRESQL,
             "jdbc:aws-wrapper:postgresql://localhost/db" to Dialect.POSTGRESQL,
+            "jdbc-secretsmanager:postgresql://localhost/db" to Dialect.POSTGRESQL,
             "jdbc:tc:postgresql:15:///db" to Dialect.POSTGRESQL,
             "jdbc:p6spy:mysql://localhost/sqlite" to Dialect.MYSQL,
             "jdbc:otel:postgresql://localhost/mysql" to Dialect.POSTGRESQL,
@@ -112,6 +113,15 @@ internal class SqliteCompatibilityTest {
                 assertThat(it[TestDefaultTable.boolean]).isTrue()
             }.single()
         }
+    }
+
+    @Test
+    fun `should compare UUIDs by value and reject binary representations`() = withDatabase {
+        val uuid = UUID.fromString("a0000000-0000-0000-0000-000000000001")
+        sql("CREATE UNIQUE INDEX unique_uuid ON users(uuid)", "INSERT INTO users(uuid,name) VALUES ('${uuid.toString().uppercase()}','Ada')")
+        assertThat(select(UserTable).where { UserTable.uuid eq uuid }.toList { it[UserTable.uuid] }).containsExactly(uuid)
+        assertThatThrownBy { sql("INSERT INTO users(uuid,name) VALUES ('$uuid','Ben')") }.hasMessageContaining("UNIQUE")
+        assertThatThrownBy { sql("INSERT INTO users(uuid,name) VALUES (CAST('$uuid' AS BLOB),'Ben')") }.hasMessageContaining("CHECK")
     }
 
     @Test

@@ -7,8 +7,9 @@ import com.dzikoysk.sqiffy.changelog.generator.dialects.sqliteTimeFunction
 import com.dzikoysk.sqiffy.definition.*
 import com.dzikoysk.sqiffy.definition.DataType.*
 import com.dzikoysk.sqiffy.definition.PropertyDefinitionOperation.*
+import java.util.NavigableMap
 
-class SqliteMigrationPlan internal constructor(private val schemas: Map<Version, SqliteSchema>) {
+class SqliteMigrationPlan internal constructor(private val schemas: NavigableMap<Version, SqliteSchema>) {
 
     internal fun schemaAt(version: Version): SqliteSchema =
         checkNotNull(schemas[version]) {
@@ -18,9 +19,9 @@ class SqliteMigrationPlan internal constructor(private val schemas: Map<Version,
     /** Static scripts cannot capture and replay arbitrary SQL for external schema objects. */
     fun liquibaseStatements(version: SchemeChange): List<String> {
         val schema = schemaAt(version.version)
-        val previous = schemas.entries.lastOrNull { it.key < version.version }?.value.orEmpty()
-        val guards = schema.mapNotNull { (source, table) ->
-            if (table.drop !in version.changes) return@mapNotNull null
+        val previous = schemas.lowerEntry(version.version)?.value.orEmpty()
+        val pending = schema.filterValues { it.drop in version.changes }.toMutableMap()
+        val guards = pending.keys.map { source ->
             val before = previous.getValue(source)
             val name = before.name.literal()
             """
@@ -39,14 +40,32 @@ class SqliteMigrationPlan internal constructor(private val schemas: Map<Version,
             add("PRAGMA defer_foreign_keys=ON")
             add("CREATE TEMP TABLE sqiffy_schema_check (violations INTEGER CHECK (violations = 0))")
             addAll(guards)
-            version.changes.mapTo(this) { it.query }
-            add("INSERT INTO sqiffy_schema_check $INVALID_VIEW_COUNT")
+            // A self-reference or cycle still targets an old table during the copy. Give it a
+            // unique key after native renames. The temporary index drops with the old table.
+            val rebuilds = pending.entries.associateBy { it.value.prepare }
+            val indexed = mutableSetOf<Pair<String, String>>()
+            for (change in version.changes) {
+                rebuilds[change]?.let { (source, table) ->
+                    for (key in table.foreignKeys) {
+                        val parent = pending[key.referenced.qualifiedName] ?: continue
+                        if (indexed.add(parent.name to key.references)) {
+                            add(SqliteSchemeGenerator.createUniqueIndex(parent.name, "__sqiffy_parent_${indexed.size}", listOf(key.references)))
+                        }
+                    }
+                    pending.remove(source)
+                }
+                add(change.query)
+            }
+            addAll(schema.dependencyCheck())
             add("INSERT INTO sqiffy_schema_check SELECT count(*) FROM pragma_foreign_key_check")
             add("DROP TABLE sqiffy_schema_check")
             add("PRAGMA defer_foreign_keys=OFF")
         }
     }
 }
+
+private val rowIdAliases = listOf("rowid", "_rowid_", "oid")
+private fun String.isRowIdAlias(): Boolean = lowercase() in rowIdAliases
 
 internal class SqliteTable(
     val name: String,
@@ -59,6 +78,7 @@ internal class SqliteTable(
     private val columnSql = columns.mapValues { SqliteSchemeGenerator.column(it.value, version) }
     val definition = (columnSql.values + constraints).joinToString()
     private val temporary = "__sqiffy_$name"
+    val prepare = Change("prepare-$name", "CREATE TABLE ${temporary.toQuoted()} ($definition)")
     val drop = Change("drop-$name", "DROP TABLE ${name.toQuoted()}")
 
     // A name-only comparison misses inline constraints and a different index under the same name.
@@ -96,10 +116,11 @@ internal class SqliteTable(
     )
 
     // Let SQLite rewrite references inside a savepoint. After a drop it can silently read "missing" as a string.
-    fun guardColumnChanges(removed: List<String>, previous: SqliteTable): List<Change> = buildList {
+    fun guardColumnChanges(removed: List<String>, previous: SqliteTable, changesRowIdAlias: Boolean): List<Change> = buildList {
         val reason = "Check views, triggers and external indexes before changing $name ${removed.joinToString()}".trimEnd()
         add(Change("begin-column-check-$name", "SAVEPOINT sqiffy_column_check"))
-        removed.forEachIndexed { index, column ->
+        // SQLite 3.54 rejects native renames of rowid aliases. Check all dependencies in that case.
+        removed.filterNot { it.isRowIdAlias() }.forEachIndexed { index, column ->
             add(Change("probe-$name.$column", SqliteSchemeGenerator.renameColumn(name, column, "__sqiffy_probe_column_$index")))
         }
         // Wildcards, natural joins and positional trigger writes can depend on the table shape alone.
@@ -109,7 +130,7 @@ internal class SqliteTable(
             WHERE (type='view' OR ${previous.externalObjects}) AND (
                 instr(sql, '__sqiffy_probe_column_') > 0
                 OR (instr(sql, '__sqiffy_probe_table') > 0 AND (
-                    instr(replace(upper(sql), 'COUNT(*)', ''), '*') > 0 OR instr(upper(sql), 'NATURAL') > 0
+                    $changesRowIdAlias OR instr(replace(upper(sql), 'COUNT(*)', ''), '*') > 0 OR instr(upper(sql), 'NATURAL') > 0
                     OR (type='trigger' AND upper(sql) GLOB '*INTO*__SQIFFY_PROBE_TABLE*')
                 ))
             )
@@ -119,8 +140,18 @@ internal class SqliteTable(
         add(Change("finish-column-check-$name", "RELEASE sqiffy_column_check"))
     }
 
+    // SQLite does not rewrite the content table or column names in FTS virtual table arguments.
+    fun guardExternalSearch(condition: String = "1"): List<Change> {
+        val spellings = listOf(name, name.replace("'", "''"), name.replace("\"", "\"\""), name.replace("`", "``"))
+        val matches = spellings.distinct().joinToString(" OR ") { "instr(upper(sql), upper(${it.literal()})) > 0" }
+        return guard("Review external FTS indexes before changing $name", """
+            SELECT count(*) FROM (SELECT sql FROM sqlite_schema UNION ALL SELECT sql FROM sqlite_temp_schema)
+            WHERE upper(sql) GLOB '*VIRTUAL*TABLE*USING*FTS*CONTENT*' AND ($matches) AND $condition
+        """.trimIndent())
+    }
+
     private fun rowId(names: Set<String>): String =
-        listOf("rowid", "_rowid_", "oid").firstOrNull { alias -> names.none { it.equals(alias, ignoreCase = true) } }
+        rowIdAliases.firstOrNull { alias -> names.none { it.equals(alias, ignoreCase = true) } }
             ?: error("Cannot preserve the rowid of $name because all SQLite aliases are shadowed")
 
     fun rebuild(before: SqliteTable, existing: Map<String, PropertyData> = before.columns, repair: Boolean = false): List<Change> = buildList {
@@ -129,27 +160,22 @@ internal class SqliteTable(
         val common = columns.values.filter { it.name in existing }
         require(common.isNotEmpty()) { "Cannot migrate $name without any retained columns" }
 
-        add(Change("prepare-$name", "CREATE TABLE $target ($definition)"))
+        add(prepare)
         // External-content FTS indexes can reference implicit rowids, including gaps left by deletes.
         val copy = linkedMapOf<String, String>()
+        val conversions = mutableListOf<String>()
         fun sourceId() = rowId(before.columns.keys + existing.keys)
-        val serial = common.singleOrNull(PropertyData::isSerial)
-        if (serial == null) {
+        if (common.none(PropertyData::isSerial)) {
             copy[rowId(columns.keys)] = sourceId()
-        } else if (!existing.getValue(serial.name).isSerial) {
-            // A generated key aliases rowid. Changing row identity requires a manual migration.
-            addAll(guard(
-                "Converting $name.${serial.name} would change rowids",
-                "SELECT 1 FROM $table WHERE ${sourceId()} IS NOT ${serial.name.toQuoted()} LIMIT 1"
-            ))
         }
         common.forEach {
             val column = it.name.toQuoted()
             val converting = repair || existing.getValue(it.name).type != it.type
-            copy[column] = when {
+            if (converting) conversions.add("CAST(src.$column AS BLOB) IS NOT CAST(dst.$column AS BLOB)")
+            val value = when {
                 !converting -> column
                 it.type == BINARY -> "CAST($column AS BLOB)"
-                it.type == TEXT || it.type == VARCHAR || it.type == CHAR -> "CAST($column AS TEXT)"
+                it.type == TEXT || it.type == VARCHAR || it.type == CHAR || it.type == UUID_TYPE -> "CAST($column AS TEXT)"
                 it.type == TIMESTAMP || it.type == DATE || it.type == DATETIME -> "${it.type.sqliteTimeFunction()}($column)"
                 it.type == INT || it.type == LONG || it.isSerial ->
                     "CASE WHEN typeof($column)='text' THEN sqiffy_integer($column) ELSE $column END"
@@ -157,8 +183,23 @@ internal class SqliteTable(
                     "CASE WHEN typeof($column)='real' THEN sqiffy_real_text($column) ELSE CAST($column AS TEXT) END"
                 else -> column
             }
+            // Repair cannot trust the recorded source type. Compare the exact value we will insert.
+            if (converting && it.isSerial) {
+                addAll(guard(
+                    "Converting $name.${it.name} would change rowids",
+                    "SELECT 1 FROM $table WHERE ${sourceId()} IS NOT $value LIMIT 1"
+                ))
+            }
+            copy[column] = value
         }
         add(Change("copy-$name", "INSERT INTO $target (${copy.keys.joinToString()}) SELECT ${copy.values.joinToString()} FROM $table"))
+        // FTS can go stale even with identical rowids, e.g. when "001" becomes 1.
+        if (conversions.isNotEmpty()) {
+            addAll(guardExternalSearch("""
+                EXISTS (SELECT 1 FROM $table src JOIN $target dst ON src.${sourceId()} = dst.${rowId(columns.keys)}
+                        WHERE ${conversions.joinToString(" OR ")})
+            """.trimIndent()))
+        }
         if (columns.values.any(PropertyData::isSerial)) {
             // Preserve the high water mark even if the largest ID was deleted.
             add(Change("sequence-$name", """
@@ -178,16 +219,28 @@ internal class SqliteTable(
 
 internal typealias SqliteSchema = Map<String, SqliteTable>
 
-// Asking SQLite for the view's columns forces it to resolve underlying tables and columns.
-internal const val INVALID_VIEW_COUNT = """
-    SELECT count(*) FROM sqlite_schema AS s WHERE s.type='view'
-    AND NOT EXISTS (SELECT 1 FROM pragma_table_info(s.name, 'main'))
-"""
+// A native rename makes SQLite resolve views and trigger bodies against the final schema.
+internal fun SqliteSchema.dependencyCheck(): List<String> {
+    val table = values.firstOrNull() ?: return emptyList()
+    return listOf(
+        "SAVEPOINT sqiffy_dependency_check",
+        SqliteSchemeGenerator.renameTable(table.name, "__sqiffy_dependency_probe"),
+        "ROLLBACK TO sqiffy_dependency_check",
+        "RELEASE sqiffy_dependency_check"
+    )
+}
 
-internal fun sqliteSchema(states: List<TableAnalysisState>, version: Version): SqliteSchema =
-    states.associate { state ->
+internal fun sqliteSchema(states: List<TableAnalysisState>, version: Version): SqliteSchema {
+    // SQLite resolves ASCII identifiers without regard to case. Tables and indexes share a namespace.
+    val names = mutableSetOf<String>()
+    return states.sortedBy { it.tableName }.associate { state ->
+        for (name in listOf(state.tableName) + state.indices.map { it.name }) {
+            require(names.add(name.sqliteIdentifier())) { "SQLite table or index $name already exists" }
+        }
         val properties = state.properties.associateBy { it.name }
-        require(properties.size == state.properties.size) { "Duplicate column in ${state.tableName}" }
+        require(properties.keys.map { it.sqliteIdentifier() }.distinct().size == state.properties.size) {
+            "Duplicate column in ${state.tableName}"
+        }
         val serial = properties.values.filter(PropertyData::isSerial)
         require(serial.size <= 1) { "SQLite supports only one generated key in ${state.tableName}" }
         require(serial.none { it.nullable }) { "SQLite generated keys cannot be nullable in ${state.tableName}" }
@@ -226,29 +279,46 @@ internal fun sqliteSchema(states: List<TableAnalysisState>, version: Version): S
             version, constraints
         )
     }
+}
+
+private fun String.sqliteIdentifier(): String =
+    buildString { for (char in this@sqliteIdentifier) append(if (char in 'A'..'Z') char.lowercaseChar() else char) }
 
 internal fun SqliteSchema.changesFrom(previous: SqliteSchema, versions: Map<String, DefinitionVersionData>): List<Change> = buildList {
     // Let SQLite rewrite references across tables before replacing any of them.
     val retainedColumns = mutableMapOf<String, Map<String, PropertyData>>()
     val temporaryKeys = mutableSetOf<Pair<String, String>>()
-    for ((source, table) in this@changesFrom) {
+    // Keep the validated order for chained renames such as b -> c, a -> b.
+    for ((source, version) in versions) {
         val before = previous[source] ?: continue
-        val version = versions[source] ?: continue
+        val table = getValue(source)
         val removesKey = version.constraints.any {
             it.type == ConstraintType.PRIMARY_KEY && it.definitionType == ConstraintDefinitionType.REMOVE_CONSTRAINT
         }
         require(!removesKey || table.columns.values.none(PropertyData::isSerial)) {
             "SQLite cannot drop the primary key while keeping a generated key in ${table.name}"
         }
+        val operations = version.properties
+        val changesRowIdAlias = operations.any { (it.operation == ADD || it.operation == REMOVE) && it.name.isRowIdAlias() }
+        if (before.name != table.name || changesRowIdAlias || operations.any { it.operation == RENAME || it.operation == REMOVE }) {
+            addAll(before.guardExternalSearch())
+        }
         if (before.name != table.name) {
-            add(Change("rename-table-${before.name}", SqliteSchemeGenerator.renameTable(before.name, table.name)))
+            var from = before.name
+            if (from.equals(table.name, ignoreCase = true)) {
+                add(Change("prepare-rename-$from", SqliteSchemeGenerator.renameTable(from, "__sqiffy_rename")))
+                from = "__sqiffy_rename"
+            }
+            add(Change("rename-table-${before.name}", SqliteSchemeGenerator.renameTable(from, table.name)))
         }
 
-        val operations = version.properties
         val retained = before.columns.toMutableMap()
         val removed = mutableListOf<String>()
         val renames = mutableListOf<Change>()
         fun rename(from: String, to: String) {
+            require(!from.isRowIdAlias() && !to.isRowIdAlias()) {
+                "SQLite cannot rename ${table.name}.$from to $to using a rowid alias. Use a manual migration."
+            }
             renames.add(Change("rename-column-${table.name}.$from", SqliteSchemeGenerator.renameColumn(table.name, from, to)))
         }
         for (operation in operations) {
@@ -270,12 +340,32 @@ internal fun SqliteSchema.changesFrom(previous: SqliteSchema, versions: Map<Stri
                 else -> Unit
             }
         }
+        // A later rename or addition can reuse the name of a removed indexed column.
+        for (index in before.indices) {
+            val column = index.columns.firstOrNull { it in removed } ?: continue
+            require(version.indices.any { it.operation == IndexDefinitionOperation.REMOVE_INDEX && it.name == index.name }) {
+                "Remove or replace index ${index.name} when dropping ${table.name}.$column"
+            }
+        }
         if (removed.isNotEmpty() || operations.any { it.operation == ADD }) {
-            addAll(table.guardColumnChanges(removed, before))
+            addAll(table.guardColumnChanges(removed, before, changesRowIdAlias))
         }
         addAll(renames)
 
         retainedColumns[source] = retained
+    }
+
+    // Native column renames already rewrote existing indexes. Free moved names before creating any new indexes.
+    val existingIndices = previous.mapValues { (source, before) ->
+        val retained = retainedColumns[source] ?: return@mapValues before.indices
+        val names = retained.entries.associate { (name, column) -> column.name to name }
+        before.indices.map { index -> index.copy(columns = index.columns.map { names[it] ?: it }) }
+    }
+    for ((source, indices) in existingIndices) {
+        val table = getValue(source)
+        (indices - table.indices).mapTo(this) {
+            Change("remove-index-${it.name}", SqliteSchemeGenerator.removeIndex(table.name, it.name))
+        }
     }
 
     for (source in parentFirst()) {
@@ -292,7 +382,8 @@ internal fun SqliteSchema.changesFrom(previous: SqliteSchema, versions: Map<Stri
         val version = versions[source]
         // Native renames already updated references, except when an old key was renamed out of the way.
         val enumChanged = before.columns.values.any { column ->
-            column.enumDefinition?.versions.orEmpty().any { it.version == table.version }
+            column.type == ENUM && column.enumDefinition?.raw == false &&
+                column.enumDefinition.versions.any { it.version == table.version }
         }
         val rebuild = enumChanged || retained.size != before.columns.size ||
             version?.properties.orEmpty().any { it.operation == RETYPE } ||
@@ -306,15 +397,12 @@ internal fun SqliteSchema.changesFrom(previous: SqliteSchema, versions: Map<Stri
         }
 
         added.mapTo(this, table::addColumn)
-        (before.indices - table.indices).mapTo(this) {
-            Change("remove-index-${it.name}", SqliteSchemeGenerator.removeIndex(table.name, it.name))
-        }
-        (table.indices - before.indices).mapTo(this, table::index)
+        (table.indices - existingIndices.getValue(source)).mapTo(this, table::index)
     }
 }
 
 private fun PropertyData.canAddInPlace(): Boolean =
-    !isSerial && !rawDefault && (nullable || (default != null && default != NULL_VALUE))
+    !name.isRowIdAlias() && !isSerial && !rawDefault && (nullable || (default != null && default != NULL_VALUE))
 
 // Liquibase enforces foreign keys during the copy. Install parent keys before copying dependent rows.
 private fun SqliteSchema.parentFirst(): List<String> = buildList {
